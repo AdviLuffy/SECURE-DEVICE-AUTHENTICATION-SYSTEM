@@ -1,0 +1,742 @@
+"""Main FastAPI application for Secure Device Authentication System."""
+
+import time
+import secrets
+import ipaddress
+import threading
+from typing import List, Optional
+from fastapi import FastAPI, Header, HTTPException, Query, Request, Response, status
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from app.config import settings
+from app.crypto import (
+    generate_key_pair,
+    public_key_to_hex,
+    private_key_to_hex,
+    sign_evidence,
+    calculate_sha256
+)
+from app.schemas import (
+    DeviceRegisterRequest,
+    DeviceResponse,
+    ChallengeRequest,
+    ChallengeResponse,
+    AuthenticationEvidence,
+    VerificationResult,
+    SensorReadingSubmission,
+    SensorReadingResponse,
+    SecurityEventResponse,
+    AuthenticationHistoryResponse,
+    HealthResponse
+)
+from app.device_registry import device_registry, seed_default_device, APPROVED_DEMO_FIRMWARE_HASH
+from app.replay_protection import replay_manager
+from app.authentication_service import auth_service
+from app.sensor_service import sensor_service
+from app.audit_log import audit_logger
+
+from contextlib import asynccontextmanager
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Ensure baseline demonstration device is registered on startup."""
+    seed_default_device(device_registry)
+    yield
+
+app = FastAPI(
+    title="Secure Device Authentication System",
+    description="Zero-trust device identity and firmware attestation gateway before sensor data ingestion.",
+    version="1.0.0",
+    lifespan=lifespan
+)
+
+# Narrow CORS configuration for security
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["*"],
+)
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    """Attach standard defensive security headers to all HTTP responses."""
+    response: Response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    return response
+
+
+def _verify_telemetry_access(
+    x_admin_api_key: Optional[str] = None,
+    x_device_session_token: Optional[str] = None,
+    authorization: Optional[str] = None
+) -> Tuple[bool, Optional[str]]:
+    """
+    Validates caller authorization for accessing sensitive telemetry and security logs.
+    Returns (is_authorized: bool, device_id_scope: Optional[str]).
+    """
+    # 1. Admin API key check (constant-time)
+    if x_admin_api_key and secrets.compare_digest(x_admin_api_key, settings.admin_api_key):
+        return True, None
+
+    # 2. Extract session token from custom header or Bearer header
+    token = x_device_session_token
+    if not token and authorization and authorization.startswith("Bearer "):
+        token = authorization.split("Bearer ", 1)[1].strip()
+
+    if token:
+        is_valid, _, session = sensor_service.validate_session(token)
+        if is_valid and session:
+            return True, session.get("device_id")
+
+    # In development mode without explicit strict flag, allow open read access for development UI
+    if settings.app_env.lower() != "production" and not settings.require_telemetry_auth:
+        return True, None
+
+    return False, None
+
+
+# -------------------------------------------------------------------------
+# HEALTH & TELEMETRY
+# -------------------------------------------------------------------------
+
+@app.get("/api/health", response_model=HealthResponse)
+def get_health():
+    """Application health and cryptographic status check."""
+    devices = device_registry.list_devices()
+    return HealthResponse(
+        status="HEALTHY",
+        app_name=settings.app_name,
+        version="1.0.0",
+        environment=settings.app_env,
+        active_devices_count=len(devices),
+        active_sessions_count=sensor_service.get_active_sessions_count(),
+        timestamp=time.time(),
+        hardware_status="SIMULATOR_ACTIVE (Caliptra RoT on ZedBoard not connected)"
+    )
+
+
+# -------------------------------------------------------------------------
+# DEVICE REGISTRY MANAGEMENT
+# -------------------------------------------------------------------------
+
+@app.get("/api/devices", response_model=List[DeviceResponse])
+def list_devices():
+    """List registered devices and their attestation parameters."""
+    devices = device_registry.list_devices()
+    result = []
+    for d in devices:
+        result.append(DeviceResponse(
+            device_id=d["device_id"],
+            name=d["name"],
+            public_key_hex=d["public_key_hex"],
+            expected_firmware_hash=d["expected_firmware_hash"],
+            hardware_type=d["hardware_type"],
+            status=d["status"],
+            created_at=d["created_at"],
+            last_authenticated_at=d.get("last_authenticated_at"),
+            is_simulated=(d.get("hardware_type") == "SIMULATED")
+        ))
+    return result
+
+
+@app.post("/api/devices/register", response_model=DeviceResponse)
+def register_device(
+    payload: DeviceRegisterRequest,
+    x_admin_api_key: Optional[str] = Header(None, alias="X-Admin-API-Key")
+):
+    """
+    Register a trusted device.
+    Protected endpoint: requires administrative authorization to prevent arbitrary client registrations.
+    Uses constant-time comparison to prevent timing attacks.
+    """
+    if not x_admin_api_key or not secrets.compare_digest(x_admin_api_key, settings.admin_api_key):
+        audit_logger.log_security_event(
+            event_type="REGISTRY_UNAUTHORIZED_ATTEMPT",
+            severity="CRITICAL",
+            device_id=payload.device_id,
+            reason_code="ERR_UNAUTHORIZED_REGISTRY_ACCESS",
+            details={"attempted_id": payload.device_id}
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Unauthorized: administrative credentials required to modify trusted device registry."
+        )
+
+    dev = device_registry.register_device(
+        device_id=payload.device_id,
+        name=payload.name,
+        public_key_hex=payload.public_key_hex,
+        expected_firmware_hash=payload.expected_firmware_hash,
+        hardware_type=payload.hardware_type
+    )
+    audit_logger.log_security_event(
+        event_type="REGISTRY_MODIFIED",
+        severity="INFO",
+        device_id=payload.device_id,
+        reason_code="DEVICE_REGISTERED",
+        details={"name": payload.name, "hardware_type": payload.hardware_type}
+    )
+    return DeviceResponse(
+        device_id=dev["device_id"],
+        name=dev["name"],
+        public_key_hex=dev["public_key_hex"],
+        expected_firmware_hash=dev["expected_firmware_hash"],
+        hardware_type=dev["hardware_type"],
+        status=dev["status"],
+        created_at=dev["created_at"],
+        last_authenticated_at=dev.get("last_authenticated_at"),
+        is_simulated=(dev.get("hardware_type") == "SIMULATED")
+    )
+
+
+# -------------------------------------------------------------------------
+# AUTHENTICATION WORKFLOW
+# -------------------------------------------------------------------------
+
+@app.post("/api/authentication/challenge", response_model=ChallengeResponse)
+def create_challenge(payload: ChallengeRequest):
+    """
+    Generate a cryptographically random, single-use, fresh nonce for a registered device.
+    """
+    device = device_registry.get_device(payload.device_id)
+    if not device:
+        audit_logger.log_security_event(
+            event_type="CHALLENGE_REQUEST_REJECTED",
+            severity="WARNING",
+            device_id=payload.device_id,
+            reason_code="ERR_UNKNOWN_DEVICE",
+            details={"message": "Challenge requested for unregistered device ID"}
+        )
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Device '{payload.device_id}' is not registered."
+        )
+
+    if device.get("status") == "REVOKED":
+        audit_logger.log_security_event(
+            event_type="CHALLENGE_REQUEST_REJECTED",
+            severity="CRITICAL",
+            device_id=payload.device_id,
+            reason_code="ERR_DEVICE_REVOKED",
+            details={"message": "Challenge requested for revoked device ID"}
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Device '{payload.device_id}' trust status is revoked."
+        )
+
+    challenge = replay_manager.create_challenge(payload.device_id)
+    audit_logger.log_security_event(
+        event_type="CHALLENGE_ISSUED",
+        severity="INFO",
+        device_id=payload.device_id,
+        reason_code="CHALLENGE_GENERATED",
+        details={"challenge_id": challenge["challenge_id"], "ttl": challenge["ttl_seconds"]}
+    )
+    return ChallengeResponse(**challenge)
+
+
+@app.post("/api/authentication/verify", response_model=VerificationResult)
+def verify_device(evidence: AuthenticationEvidence, request: Request):
+    """
+    Verify device authentication evidence:
+    1. Registered active device check
+    2. Replay protection & challenge freshness check
+    3. Ed25519 digital signature verification
+    4. Firmware integrity check
+    """
+    client_ip = request.client.host if request.client else None
+    result = auth_service.verify_device_evidence(evidence, client_ip=client_ip)
+
+    if not result.authenticated:
+        return JSONResponse(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            content=result.model_dump()
+        )
+
+    return result
+
+
+@app.get("/api/authentication/history", response_model=List[AuthenticationHistoryResponse])
+def get_auth_history(
+    limit: int = Query(50, ge=1, le=200),
+    x_admin_api_key: Optional[str] = Header(None, alias="X-Admin-API-Key"),
+    x_device_session_token: Optional[str] = Header(None, alias="X-Device-Session-Token"),
+    authorization: Optional[str] = Header(None)
+):
+    """Retrieve history of device authentication attempts."""
+    authorized, _ = _verify_telemetry_access(
+        x_admin_api_key=x_admin_api_key,
+        x_device_session_token=x_device_session_token,
+        authorization=authorization
+    )
+    if not authorized:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Unauthorized: valid session token or administrative credentials required."
+        )
+
+    records = audit_logger.get_auth_history(limit=limit)
+    return [AuthenticationHistoryResponse(**r) for r in records]
+
+
+# -------------------------------------------------------------------------
+# SENSOR DATA GATING
+# -------------------------------------------------------------------------
+
+@app.post("/api/sensor/readings", response_model=SensorReadingResponse)
+def submit_sensor_reading(
+    reading: SensorReadingSubmission,
+    x_device_session_token: Optional[str] = Header(None, alias="X-Device-Session-Token"),
+    authorization: Optional[str] = Header(None)
+):
+    """
+    Submit sensor readings.
+    Requires a valid, unexpired, unrevoked session token matching the submitted device ID.
+    """
+    # Extract session token from custom header or Bearer authorization
+    token = x_device_session_token
+    if not token and authorization and authorization.startswith("Bearer "):
+        token = authorization.split("Bearer ", 1)[1].strip()
+
+    if not token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required: missing 'X-Device-Session-Token' or 'Authorization: Bearer <token>' header."
+        )
+
+    success, reason, recorded = sensor_service.submit_reading(
+        session_token=token,
+        device_id=reading.device_id,
+        temperature_celsius=reading.temperature_celsius,
+        timestamp=reading.timestamp
+    )
+
+    if not success:
+        if reason == "ERR_DEVICE_SESSION_MISMATCH":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forbidden: submitted device ID does not match the authenticated session."
+            )
+        elif reason in ("ERR_SESSION_EXPIRED", "ERR_SESSION_REVOKED", "ERR_SESSION_NOT_FOUND"):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail=f"Unauthorized: session invalid ({reason})."
+            )
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Sensor submission rejected: {reason}"
+            )
+
+    return SensorReadingResponse(**recorded)
+
+
+@app.get("/api/sensor/readings", response_model=List[SensorReadingResponse])
+def get_sensor_readings(
+    limit: int = Query(50, ge=1, le=200),
+    device_id: Optional[str] = Query(None),
+    x_admin_api_key: Optional[str] = Header(None, alias="X-Admin-API-Key"),
+    x_device_session_token: Optional[str] = Header(None, alias="X-Device-Session-Token"),
+    authorization: Optional[str] = Header(None)
+):
+    """Retrieve stored authorized sensor readings."""
+    authorized, session_device_id = _verify_telemetry_access(
+        x_admin_api_key=x_admin_api_key,
+        x_device_session_token=x_device_session_token,
+        authorization=authorization
+    )
+    if not authorized:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Unauthorized: valid session token or administrative credentials required to view sensor telemetry."
+        )
+
+    # If scoped by device session, only return that device's telemetry
+    query_dev = device_id
+    if session_device_id and not (x_admin_api_key and secrets.compare_digest(x_admin_api_key, settings.admin_api_key)):
+        query_dev = session_device_id
+
+    readings = sensor_service.get_readings(limit=limit, device_id=query_dev)
+    return [SensorReadingResponse(**r) for r in readings]
+
+
+@app.post("/api/sensor/sessions/revoke")
+def revoke_session(
+    session_token: str = Query(..., description="Session token to revoke"),
+    x_admin_api_key: Optional[str] = Header(None, alias="X-Admin-API-Key"),
+    x_device_session_token: Optional[str] = Header(None, alias="X-Device-Session-Token")
+):
+    """
+    Revoke an active device session.
+    Protected endpoint: requires valid administrative authorization or presentation of the valid session token.
+    """
+    is_admin = bool(x_admin_api_key and secrets.compare_digest(x_admin_api_key, settings.admin_api_key))
+    token_presented = x_device_session_token or session_token
+
+    if not is_admin:
+        if not token_presented:
+            audit_logger.log_security_event(
+                event_type="UNAUTHORIZED_REVOCATION_ATTEMPT",
+                severity="CRITICAL",
+                reason_code="ERR_UNAUTHORIZED_REVOCATION",
+                details={"message": "Revocation attempted without admin key or session token"}
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Unauthorized: administrative credentials or valid session token required to revoke session."
+            )
+
+        # Non-admin callers may only revoke the session they themselves hold: a session
+        # token presented in the header must be the same token named for revocation.
+        if x_device_session_token and not secrets.compare_digest(
+            x_device_session_token.encode("utf-8"), session_token.encode("utf-8")
+        ):
+            audit_logger.log_security_event(
+                event_type="UNAUTHORIZED_REVOCATION_ATTEMPT",
+                severity="CRITICAL",
+                reason_code="ERR_REVOCATION_TOKEN_MISMATCH",
+                details={"message": "Presented session token differs from the session targeted for revocation"}
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forbidden: a session token may only revoke itself; administrative credentials required to revoke other sessions."
+            )
+
+        # Validate that the token presented is actually an active valid session
+        is_valid, reason, _ = sensor_service.validate_session(token_presented)
+        if not is_valid:
+            audit_logger.log_security_event(
+                event_type="UNAUTHORIZED_REVOCATION_ATTEMPT",
+                severity="WARNING",
+                reason_code=f"ERR_REVOCATION_{reason}",
+                details={"reason": reason}
+            )
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail=f"Unauthorized: session cannot be revoked ({reason})."
+            )
+
+    revoked = sensor_service.revoke_session(session_token)
+    if not revoked:
+        raise HTTPException(status_code=404, detail="Session not found or already revoked.")
+    
+    audit_logger.log_security_event(
+        event_type="SESSION_REVOKED",
+        severity="INFO",
+        reason_code="SESSION_REVOKED_SUCCESSFULLY",
+        details={"session_prefix": session_token[:12] + "...", "revoked_by": "admin" if is_admin else "owner"}
+    )
+    return {"status": "SUCCESS", "message": "Session token revoked successfully."}
+
+
+# -------------------------------------------------------------------------
+# SECURITY EVENTS TELEMETRY
+# -------------------------------------------------------------------------
+
+@app.get("/api/security/events", response_model=List[SecurityEventResponse])
+def get_security_events(
+    limit: int = Query(50, ge=1, le=200),
+    x_admin_api_key: Optional[str] = Header(None, alias="X-Admin-API-Key"),
+    x_device_session_token: Optional[str] = Header(None, alias="X-Device-Session-Token"),
+    authorization: Optional[str] = Header(None)
+):
+    """Inspect real-time security events, intrusion attempts, and verification failures."""
+    authorized, _ = _verify_telemetry_access(
+        x_admin_api_key=x_admin_api_key,
+        x_device_session_token=x_device_session_token,
+        authorization=authorization
+    )
+    if not authorized:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Unauthorized: valid session token or administrative credentials required to access security events."
+        )
+
+    events = audit_logger.get_security_events(limit=limit)
+    return [SecurityEventResponse(**e) for e in events]
+
+
+# -------------------------------------------------------------------------
+# SIMULATOR CONTROLLER (Safe device simulator trigger without browser secrets)
+# -------------------------------------------------------------------------
+
+# Simulated device memory. Like a real device, the simulated device keeps its own
+# session token; it is held server-side here and never returned to the browser.
+_sim_device_lock = threading.Lock()
+_sim_device_state: dict = {"session_token": None}
+
+
+def _is_loopback_client(request: Request) -> bool:
+    host = request.client.host if request.client else None
+    if not host:
+        return False
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _redact_verification(result: dict) -> dict:
+    """Replace a bearer session token with its non-secret prefix before returning it."""
+    token = result.get("session_token")
+    redacted = dict(result)
+    redacted["session_token"] = None
+    redacted["session_token_prefix"] = (token[:12] + "...") if token else None
+    return redacted
+
+
+@app.post("/api/simulator/execute")
+def execute_simulator_scenario(
+    request: Request,
+    scenario: str = Query(..., description="honest_auth | tamper_sig | tamper_firmware | replay_nonce | honest_sensor | unauthorized_sensor | spoofed_sensor"),
+    temperature_celsius: Optional[float] = Query(None, ge=-50.0, le=150.0, description="honest_sensor only: value to submit (random if omitted)"),
+    x_admin_api_key: Optional[str] = Header(None, alias="X-Admin-API-Key")
+):
+    """
+    Executes a simulated device scenario on the simulator side.
+    Keeps device private keys and session tokens strictly within the simulator
+    environment without exposing them to frontend storage or client code.
+    Access: a valid admin key, or (outside production) a loopback client only.
+    """
+    is_admin = bool(x_admin_api_key and secrets.compare_digest(
+        x_admin_api_key.encode("utf-8"), settings.admin_api_key.encode("utf-8")
+    ))
+    if not is_admin:
+        # Environment gate: in production, simulator is disabled unless admin key is provided
+        if settings.app_env.lower() == "production":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Simulator execution is disabled in production environment."
+            )
+        # Network gate: the simulator signs with the demo device key, so only local callers may drive it
+        if not _is_loopback_client(request):
+            audit_logger.log_security_event(
+                event_type="SIMULATOR_ACCESS_DENIED",
+                severity="WARNING",
+                reason_code="ERR_SIMULATOR_NOT_LOOPBACK",
+                details={"client_host": request.client.host if request.client else None}
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Simulator execution is restricted to loopback clients."
+            )
+
+    from app.device_registry import get_demo_device_keys, APPROVED_DEMO_FIRMWARE_HASH
+    from app.crypto import sign_evidence, calculate_sha256
+    
+    device_id = "SIM-DEV-ZED-001"
+    private_key, _ = get_demo_device_keys()
+    
+    if scenario in ("honest_auth", "tamper_sig", "tamper_firmware"):
+        # 1. Request fresh challenge from verifier
+        challenge = replay_manager.create_challenge(device_id)
+        nonce = challenge["nonce"]
+        now = int(time.time())
+        protocol_version = "1.0"
+        
+        fw_hash = APPROVED_DEMO_FIRMWARE_HASH
+        if scenario == "tamper_firmware":
+            fw_hash = calculate_sha256("TAMPERED-FIRMWARE-PAYLOAD-UNAPPROVED")
+            
+        # Device signs evidence with its private key
+        sig = sign_evidence(
+            private_key=private_key,
+            device_id=device_id,
+            nonce=nonce,
+            firmware_measurement=fw_hash,
+            protocol_version=protocol_version,
+            timestamp=now
+        )
+        
+        if scenario == "tamper_sig":
+            # Forged/tampered signature
+            sig = ("00" if sig[:2] != "00" else "ff") + sig[2:]
+            
+        evidence = AuthenticationEvidence(
+            device_id=device_id,
+            nonce=nonce,
+            firmware_measurement=fw_hash,
+            protocol_version=protocol_version,
+            timestamp=now,
+            signature=sig
+        )
+        
+        # Submit to verifier
+        result = auth_service.verify_device_evidence(evidence, client_ip="127.0.0.1 (Simulator)")
+        if result.authenticated and result.session_token:
+            with _sim_device_lock:
+                _sim_device_state["session_token"] = result.session_token
+        return {
+            "scenario": scenario,
+            "challenge_nonce": nonce,
+            "evidence_submitted": evidence.model_dump(),
+            "verification_result": _redact_verification(result.model_dump())
+        }
+
+    elif scenario == "replay_nonce":
+        # 1. Request challenge and perform honest auth first
+        challenge = replay_manager.create_challenge(device_id)
+        nonce = challenge["nonce"]
+        now = int(time.time())
+        sig = sign_evidence(
+            private_key=private_key,
+            device_id=device_id,
+            nonce=nonce,
+            firmware_measurement=APPROVED_DEMO_FIRMWARE_HASH,
+            protocol_version="1.0",
+            timestamp=now
+        )
+        evidence = AuthenticationEvidence(
+            device_id=device_id,
+            nonce=nonce,
+            firmware_measurement=APPROVED_DEMO_FIRMWARE_HASH,
+            protocol_version="1.0",
+            timestamp=now,
+            signature=sig
+        )
+        # Attempt 1: consumes nonce
+        first_result = auth_service.verify_device_evidence(evidence, client_ip="127.0.0.1 (Simulator)")
+        
+        # Attempt 2: replay exact same evidence and nonce
+        replay_result = auth_service.verify_device_evidence(evidence, client_ip="127.0.0.1 (Replay Attack)")
+        return {
+            "scenario": scenario,
+            "replayed_nonce": nonce,
+            "first_attempt": _redact_verification(first_result.model_dump()),
+            "replay_attempt": _redact_verification(replay_result.model_dump())
+        }
+
+    elif scenario == "honest_sensor":
+        # Reuse the simulated device's held session while it is still valid
+        with _sim_device_lock:
+            held_token = _sim_device_state["session_token"]
+        if held_token and sensor_service.validate_session(held_token)[0]:
+            import random
+            temp = temperature_celsius if temperature_celsius is not None else round(22.0 + random.uniform(0.5, 6.5), 1)
+            success, reason, reading = sensor_service.submit_reading(
+                session_token=held_token,
+                device_id=device_id,
+                temperature_celsius=temp
+            )
+            return {
+                "scenario": scenario,
+                "session_token_prefix": held_token[:12] + "...",
+                "reauthenticated": False,
+                "reading": reading,
+                "reason_code": None if success else reason,
+                "status": "ACCEPTED" if success else "REJECTED"
+            }
+
+        # Otherwise authenticate first to get a fresh session
+        challenge = replay_manager.create_challenge(device_id)
+        nonce = challenge["nonce"]
+        now = int(time.time())
+        sig = sign_evidence(
+            private_key=private_key,
+            device_id=device_id,
+            nonce=nonce,
+            firmware_measurement=APPROVED_DEMO_FIRMWARE_HASH,
+            protocol_version="1.0",
+            timestamp=now
+        )
+        evidence = AuthenticationEvidence(
+            device_id=device_id,
+            nonce=nonce,
+            firmware_measurement=APPROVED_DEMO_FIRMWARE_HASH,
+            protocol_version="1.0",
+            timestamp=now,
+            signature=sig
+        )
+        auth_res = auth_service.verify_device_evidence(evidence, client_ip="127.0.0.1 (Simulator)")
+        if not auth_res.authenticated or not auth_res.session_token:
+            raise HTTPException(status_code=500, detail="Authentication step failed in simulator")
+        with _sim_device_lock:
+            _sim_device_state["session_token"] = auth_res.session_token
+
+        import random
+        temp = temperature_celsius if temperature_celsius is not None else round(22.0 + random.uniform(0.5, 6.5), 1)
+        success, reason, reading = sensor_service.submit_reading(
+            session_token=auth_res.session_token,
+            device_id=device_id,
+            temperature_celsius=temp
+        )
+        return {
+            "scenario": scenario,
+            "session_token_prefix": auth_res.session_token[:12] + "...",
+            "reauthenticated": True,
+            "reading": reading,
+            "reason_code": None if success else reason,
+            "status": "ACCEPTED" if success else "REJECTED"
+        }
+
+    elif scenario == "unauthorized_sensor":
+        # Submit without session token
+        success, reason, reading = sensor_service.submit_reading(
+            session_token="",
+            device_id=device_id,
+            temperature_celsius=31.5
+        )
+        return {
+            "scenario": scenario,
+            "success": success,
+            "reason_code": reason,
+            "status": "REJECTED"
+        }
+
+    elif scenario == "spoofed_sensor":
+        # Authenticate device A
+        challenge = replay_manager.create_challenge(device_id)
+        nonce = challenge["nonce"]
+        now = int(time.time())
+        sig = sign_evidence(
+            private_key=private_key,
+            device_id=device_id,
+            nonce=nonce,
+            firmware_measurement=APPROVED_DEMO_FIRMWARE_HASH,
+            protocol_version="1.0",
+            timestamp=now
+        )
+        evidence = AuthenticationEvidence(
+            device_id=device_id,
+            nonce=nonce,
+            firmware_measurement=APPROVED_DEMO_FIRMWARE_HASH,
+            protocol_version="1.0",
+            timestamp=now,
+            signature=sig
+        )
+        auth_res = auth_service.verify_device_evidence(evidence, client_ip="127.0.0.1 (Simulator)")
+        
+        # Attempt to submit sensor reading for ROGUE-DEV-999 with SIM-DEV-ZED-001's session
+        success, reason, reading = sensor_service.submit_reading(
+            session_token=auth_res.session_token,
+            device_id="ROGUE-DEV-999",
+            temperature_celsius=45.0
+        )
+        return {
+            "scenario": scenario,
+            "success": success,
+            "reason_code": reason,
+            "status": "REJECTED"
+        }
+
+    else:
+        raise HTTPException(status_code=400, detail=f"Unknown scenario: {scenario}")
+
+
+@app.get("/api/simulator/info")
+def get_simulator_info():
+    """Information regarding the software simulator and Caliptra / ZedBoard roadmap."""
+    return {
+        "simulator_role": "Simulated Device Gateway Helper",
+        "notice": "All cryptographic operations are executed in software. Does not represent a hardware Root of Trust.",
+        "future_hardware": "Xilinx ZedBoard Zynq-7000 XC7Z020 with Caliptra RoT",
+        "baseline_device_id": "SIM-DEV-ZED-001",
+        "approved_firmware_hash": APPROVED_DEMO_FIRMWARE_HASH
+    }

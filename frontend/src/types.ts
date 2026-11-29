@@ -1,0 +1,89 @@
+export interface Device {
+  device_id: string;
+  name: string;
+  public_key_hex: string;
+  expected_firmware_hash: string;
+  hardware_type: string;
+  status: string;
+  created_at: string;
+  last_authenticated_at: string | null;
+  is_simulated: boolean;
+}
+
+export interface ChallengeResponse {
+  challenge_id: string;
+  device_id: string;
+  nonce: string;
+  created_at: number;
+  expires_at: number;
+  ttl_seconds: number;
+}
+
+export interface AuthenticationEvidence {
+  device_id: string;
+  nonce: string;
+  firmware_measurement: string;
+  protocol_version: string;
+  timestamp: number;
+  signature: string;
+}
+
+export interface VerificationResult {
+  authenticated: boolean;
+  device_id: string;
+  status: 'SUCCESS' | 'REJECTED';
+  reason_code?: string;
+  message: string;
+  session_token?: string | null;
+  /** Non-secret prefix; the simulator endpoint returns this instead of the token. */
+  session_token_prefix?: string | null;
+  session_expires_at?: number;
+  firmware_verified: boolean;
+  is_simulated: boolean;
+  hardware_notice: string;
+}
+
+export interface SensorReading {
+  id: string;
+  device_id: string;
+  temperature_celsius: number;
+  timestamp: number;
+  timestamp_iso: string;
+  authenticated_session_id: string;
+  is_simulated: boolean;
+  integrity_verified: boolean;
+}
+
+export interface SecurityEvent {
+  id: string;
+  event_type: string;
+  severity: 'INFO' | 'WARNING' | 'CRITICAL';
+  device_id: string | null;
+  timestamp: number;
+  timestamp_iso: string;
+  reason_code: string | null;
+  details: Record<string, any>;
+}
+
+export interface AuthHistoryRecord {
+  id: string;
+  device_id: string;
+  outcome: string;
+  timestamp: number;
+  timestamp_iso: string;
+  reason_code: string | null;
+  firmware_measurement: string | null;
+  firmware_verified: boolean;
+  client_ip: string | null;
+}
+
+export interface HealthStatus {
+  status: string;
+  app_name: string;
+  version: string;
+  environment: string;
+  active_devices_count: number;
+  active_sessions_count: number;
+  timestamp: number;
+  hardware_status: string;
+}

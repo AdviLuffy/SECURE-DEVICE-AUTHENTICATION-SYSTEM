@@ -1,0 +1,148 @@
+"""Pydantic request and response schemas for Secure Device Authentication System."""
+
+import re
+from typing import Optional, Dict, Any, List
+from pydantic import BaseModel, Field, field_validator
+
+DEVICE_ID_REGEX = re.compile(r"^[a-zA-Z0-9_\-]+$")
+
+
+def validate_device_id_format(v: str) -> str:
+    v = v.strip()
+    if not DEVICE_ID_REGEX.match(v):
+        raise ValueError("Device ID must only contain alphanumeric characters, hyphens, and underscores")
+    return v
+
+
+class DeviceRegisterRequest(BaseModel):
+    device_id: str = Field(..., min_length=3, max_length=64, description="Unique device identifier")
+    name: str = Field(..., min_length=1, max_length=128, description="Friendly device label")
+    public_key_hex: str = Field(..., min_length=64, max_length=64, description="Ed25519 public key (64 hex characters)")
+    expected_firmware_hash: str = Field(..., min_length=64, max_length=64, description="Approved SHA-256 firmware measurement")
+    hardware_type: str = Field(default="SIMULATED", description="Hardware type: SIMULATED or HARDWARE_CALIPTRA")
+
+    @field_validator("device_id")
+    @classmethod
+    def validate_dev_id(cls, v: str) -> str:
+        return validate_device_id_format(v)
+
+    @field_validator("public_key_hex", "expected_firmware_hash")
+    @classmethod
+    def validate_hex(cls, v: str) -> str:
+        v = v.strip().lower()
+        if not all(c in "0123456789abcdef" for c in v):
+            raise ValueError("Must be a valid hex string")
+        return v
+
+
+class DeviceResponse(BaseModel):
+    device_id: str
+    name: str
+    public_key_hex: str
+    expected_firmware_hash: str
+    hardware_type: str
+    status: str
+    created_at: str
+    last_authenticated_at: Optional[str] = None
+    is_simulated: bool = True
+
+
+class ChallengeRequest(BaseModel):
+    device_id: str = Field(..., min_length=3, max_length=64, description="Target device identifier")
+
+    @field_validator("device_id")
+    @classmethod
+    def validate_dev_id(cls, v: str) -> str:
+        return validate_device_id_format(v)
+
+
+class ChallengeResponse(BaseModel):
+    challenge_id: str
+    device_id: str
+    nonce: str
+    created_at: float
+    expires_at: float
+    ttl_seconds: int
+
+
+class AuthenticationEvidence(BaseModel):
+    device_id: str = Field(..., min_length=3, max_length=64)
+    nonce: str = Field(..., min_length=32, description="Server-issued challenge nonce")
+    firmware_measurement: str = Field(..., min_length=64, max_length=64, description="SHA-256 measurement of firmware")
+    protocol_version: str = Field(default="1.0", description="Protocol version (e.g. 1.0)")
+    timestamp: int = Field(..., description="Unix timestamp of evidence generation")
+    signature: str = Field(..., min_length=64, description="Ed25519 digital signature over canonical evidence")
+
+    @field_validator("device_id")
+    @classmethod
+    def validate_dev_id(cls, v: str) -> str:
+        return validate_device_id_format(v)
+
+
+class VerificationResult(BaseModel):
+    authenticated: bool
+    device_id: str
+    status: str  # SUCCESS, REJECTED
+    reason_code: Optional[str] = None
+    message: str
+    session_token: Optional[str] = None
+    session_expires_at: Optional[float] = None
+    firmware_verified: bool
+    is_simulated: bool = True
+    hardware_notice: str = "Simulated Software Device. Firmware measurement verified against server policy; hardware Root of Trust (Caliptra on ZedBoard) not yet attached."
+
+
+class SensorReadingSubmission(BaseModel):
+    device_id: str = Field(..., min_length=3, max_length=64)
+    temperature_celsius: float = Field(..., ge=-50.0, le=150.0, description="Ambient or die temperature in Celsius")
+    timestamp: Optional[float] = None
+
+    @field_validator("device_id")
+    @classmethod
+    def validate_dev_id(cls, v: str) -> str:
+        return validate_device_id_format(v)
+
+
+class SensorReadingResponse(BaseModel):
+    id: str
+    device_id: str
+    temperature_celsius: float
+    timestamp: float
+    timestamp_iso: str
+    authenticated_session_id: str
+    is_simulated: bool = True
+    integrity_verified: bool = True
+
+
+class SecurityEventResponse(BaseModel):
+    id: str
+    event_type: str
+    severity: str
+    device_id: Optional[str] = None
+    timestamp: float
+    timestamp_iso: str
+    reason_code: Optional[str] = None
+    details: Dict[str, Any] = Field(default_factory=dict)
+
+
+class AuthenticationHistoryResponse(BaseModel):
+    id: str
+    device_id: str
+    outcome: str
+    timestamp: float
+    timestamp_iso: str
+    reason_code: Optional[str] = None
+    firmware_measurement: Optional[str] = None
+    firmware_verified: bool
+    client_ip: Optional[str] = None
+
+
+class HealthResponse(BaseModel):
+    status: str
+    app_name: str
+    version: str
+    environment: str
+    active_devices_count: int
+    active_sessions_count: int
+    timestamp: float
+    hardware_status: str

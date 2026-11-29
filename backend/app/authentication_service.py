@@ -1,0 +1,235 @@
+"""Authentication Service for Secure Device Authentication System.
+
+Orchestrates the 5-step verification workflow:
+1. Device existence & active status.
+2. Replay protection (nonce freshness, single-use, device binding).
+3. Cryptographic signature verification with registered public key.
+4. Firmware measurement policy verification against server baseline.
+5. Session token issuance and audit event logging.
+"""
+
+from typing import Optional, Dict, Any, Tuple
+from app.device_registry import device_registry
+from app.replay_protection import replay_manager
+from app.sensor_service import sensor_service
+from app.audit_log import audit_logger
+from app.crypto import verify_signature
+from app.schemas import AuthenticationEvidence, VerificationResult
+
+
+class AuthenticationService:
+    def verify_device_evidence(
+        self,
+        evidence: AuthenticationEvidence,
+        client_ip: Optional[str] = None
+    ) -> VerificationResult:
+        device_id = evidence.device_id
+
+        # Step 1: Check device registration and status
+        device = device_registry.get_device(device_id)
+        if not device:
+            reason = "ERR_UNKNOWN_DEVICE"
+            audit_logger.log_security_event(
+                event_type="VERIFY_FAILED_UNKNOWN_DEVICE",
+                severity="WARNING",
+                device_id=device_id,
+                reason_code=reason,
+                details={"claimed_device_id": device_id}
+            )
+            audit_logger.log_authentication_attempt(
+                device_id=device_id,
+                outcome="REJECTED",
+                reason_code=reason,
+                firmware_measurement=evidence.firmware_measurement,
+                firmware_verified=False,
+                client_ip=client_ip
+            )
+            return VerificationResult(
+                authenticated=False,
+                device_id=device_id,
+                status="REJECTED",
+                reason_code=reason,
+                message="Device identifier is not recognized in trusted registry.",
+                firmware_verified=False
+            )
+
+        if device.get("status") == "REVOKED":
+            reason = "ERR_DEVICE_REVOKED"
+            audit_logger.log_security_event(
+                event_type="VERIFY_FAILED_DEVICE_REVOKED",
+                severity="CRITICAL",
+                device_id=device_id,
+                reason_code=reason,
+                details={"status": "REVOKED"}
+            )
+            audit_logger.log_authentication_attempt(
+                device_id=device_id,
+                outcome="REJECTED",
+                reason_code=reason,
+                firmware_measurement=evidence.firmware_measurement,
+                firmware_verified=False,
+                client_ip=client_ip
+            )
+            return VerificationResult(
+                authenticated=False,
+                device_id=device_id,
+                status="REJECTED",
+                reason_code=reason,
+                message="Device trust status has been revoked.",
+                firmware_verified=False
+            )
+
+        # Step 2: Validate challenge nonce with replay protection
+        is_fresh, replay_reason, challenge_data = replay_manager.validate_and_consume_nonce(
+            device_id=device_id,
+            nonce=evidence.nonce
+        )
+        if not is_fresh:
+            severity = "CRITICAL" if replay_reason == "ERR_NONCE_REPLAYED" else "WARNING"
+            audit_logger.log_security_event(
+                event_type="VERIFY_FAILED_REPLAY_PROTECTION",
+                severity=severity,
+                device_id=device_id,
+                reason_code=replay_reason,
+                details={
+                    "nonce": evidence.nonce,
+                    "reason": replay_reason
+                }
+            )
+            audit_logger.log_authentication_attempt(
+                device_id=device_id,
+                outcome="REJECTED",
+                reason_code=replay_reason,
+                firmware_measurement=evidence.firmware_measurement,
+                firmware_verified=False,
+                client_ip=client_ip
+            )
+            msg_map = {
+                "ERR_CHALLENGE_NOT_FOUND": "Authentication challenge not found. Request a fresh challenge first.",
+                "ERR_CHALLENGE_DEVICE_MISMATCH": "Challenge was issued for a different device identifier.",
+                "ERR_NONCE_REPLAYED": "Security alert: Nonce has already been consumed. Replay attack detected.",
+                "ERR_CHALLENGE_EXPIRED": "Authentication challenge has expired. Request a new challenge."
+            }
+            return VerificationResult(
+                authenticated=False,
+                device_id=device_id,
+                status="REJECTED",
+                reason_code=replay_reason,
+                message=msg_map.get(replay_reason, f"Challenge validation failed: {replay_reason}"),
+                firmware_verified=False
+            )
+
+        # Step 3: Cryptographic signature verification using registered public key
+        sig_valid = verify_signature(
+            public_key_hex=device["public_key_hex"],
+            device_id=evidence.device_id,
+            nonce=evidence.nonce,
+            firmware_measurement=evidence.firmware_measurement,
+            protocol_version=evidence.protocol_version,
+            timestamp=evidence.timestamp,
+            signature_hex=evidence.signature
+        )
+
+        if not sig_valid:
+            reason = "ERR_INVALID_SIGNATURE"
+            audit_logger.log_security_event(
+                event_type="VERIFY_FAILED_SIGNATURE",
+                severity="CRITICAL",
+                device_id=device_id,
+                reason_code=reason,
+                details={
+                    "device_id": device_id,
+                    "public_key_hex": device["public_key_hex"],
+                    "signature": evidence.signature
+                }
+            )
+            audit_logger.log_authentication_attempt(
+                device_id=device_id,
+                outcome="REJECTED",
+                reason_code=reason,
+                firmware_measurement=evidence.firmware_measurement,
+                firmware_verified=False,
+                client_ip=client_ip
+            )
+            return VerificationResult(
+                authenticated=False,
+                device_id=device_id,
+                status="REJECTED",
+                reason_code=reason,
+                message="Cryptographic signature verification failed. Private key mismatch or tampered payload.",
+                firmware_verified=False
+            )
+
+        # Step 4: Firmware measurement verification against server policy (constant-time comparison)
+        import secrets
+        expected_fw = device["expected_firmware_hash"].lower()
+        submitted_fw = evidence.firmware_measurement.strip().lower()
+
+        if not secrets.compare_digest(submitted_fw, expected_fw):
+            reason = "ERR_FIRMWARE_MISMATCH"
+            audit_logger.log_security_event(
+                event_type="VERIFY_FAILED_FIRMWARE",
+                severity="CRITICAL",
+                device_id=device_id,
+                reason_code=reason,
+                details={
+                    "submitted_firmware_hash": submitted_fw,
+                    "expected_firmware_hash": expected_fw
+                }
+            )
+            audit_logger.log_authentication_attempt(
+                device_id=device_id,
+                outcome="REJECTED",
+                reason_code=reason,
+                firmware_measurement=submitted_fw,
+                firmware_verified=False,
+                client_ip=client_ip
+            )
+            return VerificationResult(
+                authenticated=False,
+                device_id=device_id,
+                status="REJECTED",
+                reason_code=reason,
+                message=f"Firmware integrity verification failed. Expected measurement {expected_fw[:12]}..., received {submitted_fw[:12]}...",
+                firmware_verified=False
+            )
+
+        # Step 5: All checks passed - create authenticated session
+        session = sensor_service.create_session(device_id=device_id)
+        device_registry.update_last_authenticated(device_id=device_id)
+
+        audit_logger.log_security_event(
+            event_type="VERIFY_SUCCESS",
+            severity="INFO",
+            device_id=device_id,
+            reason_code="AUTHENTICATION_VERIFIED",
+            details={
+                "session_token_prefix": session["session_token"][:12] + "...",
+                "session_expires_at": session["expires_at"],
+                "hardware_type": device.get("hardware_type", "SIMULATED")
+            }
+        )
+        audit_logger.log_authentication_attempt(
+            device_id=device_id,
+            outcome="SUCCESS",
+            reason_code="AUTHENTICATION_VERIFIED",
+            firmware_measurement=submitted_fw,
+            firmware_verified=True,
+            client_ip=client_ip
+        )
+
+        return VerificationResult(
+            authenticated=True,
+            device_id=device_id,
+            status="SUCCESS",
+            reason_code=None,
+            message="Device identity and firmware measurement successfully verified.",
+            session_token=session["session_token"],
+            session_expires_at=session["expires_at"],
+            firmware_verified=True,
+            is_simulated=(device.get("hardware_type") == "SIMULATED"),
+            hardware_notice="Simulated Software Device. Firmware measurement verified against server policy; hardware Root of Trust (Caliptra on ZedBoard) not yet attached."
+        )
+
+
+auth_service = AuthenticationService()
