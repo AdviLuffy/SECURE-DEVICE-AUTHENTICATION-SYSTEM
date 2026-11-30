@@ -66,12 +66,19 @@ class ChallengeResponse(BaseModel):
 
 
 class AuthenticationEvidence(BaseModel):
+    # Bounds only reject input that could never verify; they do not change the
+    # signed message format. Nonces are issued by the server as 32 random bytes
+    # in lowercase hex; Ed25519 signatures are 64 bytes (128 hex, any case).
     device_id: str = Field(..., min_length=3, max_length=64)
-    nonce: str = Field(..., min_length=32, description="Server-issued challenge nonce")
-    firmware_measurement: str = Field(..., min_length=64, max_length=64, description="SHA-256 measurement of firmware")
-    protocol_version: str = Field(default="1.0", description="Protocol version (e.g. 1.0)")
+    nonce: str = Field(..., min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$",
+                       description="Server-issued challenge nonce (32 bytes, lowercase hex)")
+    firmware_measurement: str = Field(..., min_length=64, max_length=64, pattern=r"^[0-9a-fA-F]{64}$",
+                                      description="SHA-256 measurement of firmware (hex)")
+    protocol_version: str = Field(default="1.0", min_length=1, max_length=16,
+                                  description="Protocol version (e.g. 1.0)")
     timestamp: int = Field(..., description="Unix timestamp of evidence generation")
-    signature: str = Field(..., min_length=64, description="Ed25519 digital signature over canonical evidence")
+    signature: str = Field(..., min_length=128, max_length=128, pattern=r"^[0-9a-fA-F]{128}$",
+                           description="Ed25519 signature over canonical evidence (64 bytes, hex)")
 
     @field_validator("device_id")
     @classmethod
