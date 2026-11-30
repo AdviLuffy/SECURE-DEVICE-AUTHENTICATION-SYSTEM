@@ -71,7 +71,7 @@ The Secure Device Authentication System enforces a strict zero-trust boundary: *
 ## 4. Getting Started
 
 ### Prerequisites
-- **Python 3.11+** (Python 3.14 compatible)
+- **Python 3.11+**. The test suite has been run on Python 3.14 only; compatibility with 3.11–3.13 is checked statically by `tests/test_python_compat.py` (grammar + annotation resolution), not by executing on those versions.
 - **Node.js v18+** & **npm**
 
 ### Backend Setup
