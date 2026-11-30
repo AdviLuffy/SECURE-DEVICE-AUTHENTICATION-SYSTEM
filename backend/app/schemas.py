@@ -4,6 +4,8 @@ import re
 from typing import Optional, Dict, Any, List
 from pydantic import BaseModel, Field, field_validator
 
+from app.hardware import HardwareType
+
 DEVICE_ID_REGEX = re.compile(r"^[a-zA-Z0-9_\-]+$")
 
 
@@ -19,7 +21,11 @@ class DeviceRegisterRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=128, description="Friendly device label")
     public_key_hex: str = Field(..., min_length=64, max_length=64, description="Ed25519 public key (64 hex characters)")
     expected_firmware_hash: str = Field(..., min_length=64, max_length=64, description="Approved SHA-256 firmware measurement")
-    hardware_type: str = Field(default="SIMULATED", description="Hardware type: SIMULATED or HARDWARE_CALIPTRA")
+    hardware_type: HardwareType = Field(
+        default=HardwareType.SIMULATED,
+        description="SIMULATED (server-side simulator, demo key) or ZEDBOARD_PROTOTYPE "
+                    "(real ZedBoard, Ed25519 key held in software). Any other value is rejected."
+    )
 
     @field_validator("device_id")
     @classmethod
@@ -41,10 +47,12 @@ class DeviceResponse(BaseModel):
     public_key_hex: str
     expected_firmware_hash: str
     hardware_type: str
+    hardware_label: str
+    hardware_description: str
     status: str
     created_at: str
     last_authenticated_at: Optional[str] = None
-    is_simulated: bool = True
+    is_simulated: bool  # derived from hardware_type (app.hardware), never defaulted
 
 
 class ChallengeRequest(BaseModel):
@@ -95,8 +103,9 @@ class VerificationResult(BaseModel):
     session_token: Optional[str] = None
     session_expires_at: Optional[float] = None
     firmware_verified: bool
-    is_simulated: bool = True
-    hardware_notice: str = "Simulated Software Device. Firmware measurement verified against server policy; hardware Root of Trust (Caliptra on ZedBoard) not yet attached."
+    # Derived from the registered device's hardware_type; None when the device is unknown.
+    is_simulated: Optional[bool] = None
+    hardware_notice: Optional[str] = None
 
 
 class SensorReadingSubmission(BaseModel):
@@ -117,7 +126,7 @@ class SensorReadingResponse(BaseModel):
     timestamp: float
     timestamp_iso: str
     authenticated_session_id: str
-    is_simulated: bool = True
+    is_simulated: bool  # derived from the submitting device's hardware_type
     integrity_verified: bool = True
 
 
@@ -153,3 +162,4 @@ class HealthResponse(BaseModel):
     active_sessions_count: int
     timestamp: float
     hardware_status: str
+    devices_by_hardware_type: Dict[str, int]

@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.config import settings, validate_admin_api_key, admin_key_matches
+from app import hardware
 from app.crypto import (
     generate_key_pair,
     public_key_to_hex,
@@ -47,7 +48,11 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="Secure Device Authentication System",
-    description="Zero-trust device identity and firmware attestation gateway before sensor data ingestion.",
+    description=(
+        "Prototype secure device authentication system for a Zynq-7000 ZedBoard. Ed25519 "
+        "challenge-response authentication with replay protection; sensor readings accepted "
+        "only from authenticated sessions. Keys are currently held in software."
+    ),
     version="1.0.0",
     lifespan=lifespan
 )
@@ -110,6 +115,7 @@ def _verify_telemetry_access(
 def get_health():
     """Application health and cryptographic status check."""
     devices = device_registry.list_devices()
+    counts = hardware.summarize(d.get("hardware_type") for d in devices)
     return HealthResponse(
         status="HEALTHY",
         app_name=settings.app_name,
@@ -118,7 +124,8 @@ def get_health():
         active_devices_count=len(devices),
         active_sessions_count=sensor_service.get_active_sessions_count(),
         timestamp=time.time(),
-        hardware_status="SIMULATOR_ACTIVE (Caliptra RoT on ZedBoard not connected)"
+        hardware_status=hardware.hardware_status(counts),
+        devices_by_hardware_type=counts
     )
 
 
@@ -126,24 +133,29 @@ def get_health():
 # DEVICE REGISTRY MANAGEMENT
 # -------------------------------------------------------------------------
 
+def _device_response(d: dict) -> DeviceResponse:
+    """Build a device response; all simulated/hardware labels come from app.hardware."""
+    hw_type = d.get("hardware_type")
+    return DeviceResponse(
+        device_id=d["device_id"],
+        name=d["name"],
+        public_key_hex=d["public_key_hex"],
+        expected_firmware_hash=d["expected_firmware_hash"],
+        hardware_type=hw_type,
+        hardware_label=hardware.label(hw_type),
+        hardware_description=hardware.description(hw_type),
+        status=d["status"],
+        created_at=d["created_at"],
+        last_authenticated_at=d.get("last_authenticated_at"),
+        is_simulated=hardware.is_simulated(hw_type),
+    )
+
+
 @app.get("/api/devices", response_model=List[DeviceResponse])
 def list_devices():
     """List registered devices and their attestation parameters."""
     devices = device_registry.list_devices()
-    result = []
-    for d in devices:
-        result.append(DeviceResponse(
-            device_id=d["device_id"],
-            name=d["name"],
-            public_key_hex=d["public_key_hex"],
-            expected_firmware_hash=d["expected_firmware_hash"],
-            hardware_type=d["hardware_type"],
-            status=d["status"],
-            created_at=d["created_at"],
-            last_authenticated_at=d.get("last_authenticated_at"),
-            is_simulated=(d.get("hardware_type") == "SIMULATED")
-        ))
-    return result
+    return [_device_response(d) for d in devices]
 
 
 @app.post("/api/devices/register", response_model=DeviceResponse)
@@ -174,26 +186,16 @@ def register_device(
         name=payload.name,
         public_key_hex=payload.public_key_hex,
         expected_firmware_hash=payload.expected_firmware_hash,
-        hardware_type=payload.hardware_type
+        hardware_type=payload.hardware_type.value
     )
     audit_logger.log_security_event(
         event_type="REGISTRY_MODIFIED",
         severity="INFO",
         device_id=payload.device_id,
         reason_code="DEVICE_REGISTERED",
-        details={"name": payload.name, "hardware_type": payload.hardware_type}
+        details={"name": payload.name, "hardware_type": payload.hardware_type.value}
     )
-    return DeviceResponse(
-        device_id=dev["device_id"],
-        name=dev["name"],
-        public_key_hex=dev["public_key_hex"],
-        expected_firmware_hash=dev["expected_firmware_hash"],
-        hardware_type=dev["hardware_type"],
-        status=dev["status"],
-        created_at=dev["created_at"],
-        last_authenticated_at=dev.get("last_authenticated_at"),
-        is_simulated=(dev.get("hardware_type") == "SIMULATED")
-    )
+    return _device_response(dev)
 
 
 # -------------------------------------------------------------------------
@@ -731,11 +733,14 @@ def execute_simulator_scenario(
 
 @app.get("/api/simulator/info")
 def get_simulator_info():
-    """Information regarding the software simulator and Caliptra / ZedBoard roadmap."""
+    """Information about the software simulator and the (in progress) ZedBoard hardware path."""
     return {
         "simulator_role": "Simulated Device Gateway Helper",
-        "notice": "All cryptographic operations are executed in software. Does not represent a hardware Root of Trust.",
-        "future_hardware": "Xilinx ZedBoard Zynq-7000 XC7Z020 with Caliptra RoT",
+        "notice": "Simulated device: all cryptographic operations run in software; the demo key is held by the server-side simulator.",
+        "hardware_path_in_progress": (
+            "ZedBoard prototype: BME280 temperature sensor and a Caliptra-derived SHA-512/384 "
+            "hash accelerator in the FPGA fabric; Ed25519 key held in software."
+        ),
         "baseline_device_id": "SIM-DEV-ZED-001",
         "approved_firmware_hash": APPROVED_DEMO_FIRMWARE_HASH
     }

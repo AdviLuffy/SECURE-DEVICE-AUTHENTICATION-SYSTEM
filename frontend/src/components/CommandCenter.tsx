@@ -17,6 +17,7 @@ import type {
   AuthHistoryRecord,
   HealthStatus
 } from '../types';
+import { badgeClassFor, sourceLabelFor } from '../hardware';
 
 interface CommandCenterProps {
   onBackToHome: () => void;
@@ -132,7 +133,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onBackToHome }) =>
         reading = await api.submitSensorReading(targetDev, manualTemp, undefined);
       }
       setActionMessage({
-        text: `✓ Telemetry Accepted: ${reading.temperature_celsius}°C recorded under authenticated session ${reading.authenticated_session_id}`,
+        text: `✓ Telemetry Accepted (${sourceLabelFor(reading.is_simulated)}): ${reading.temperature_celsius}°C recorded under authenticated session ${reading.authenticated_session_id}`,
         type: 'success'
       });
       await refreshAllData();
@@ -260,10 +261,10 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onBackToHome }) =>
             DEVICE IDENTIFIER
           </div>
           <div className="font-mono" style={{ fontSize: '16px', color: '#F5F5F5', fontWeight: 600 }}>
-            {currentDevObj ? currentDevObj.device_id : 'SIM-DEV-ZED-001'}
+            {currentDevObj ? currentDevObj.device_id : '—'}
           </div>
           <div style={{ fontSize: '11px', color: '#777', marginTop: '4px' }}>
-            {currentDevObj ? currentDevObj.name : 'ZedBoard Zynq-7000 XC7Z020'}
+            {currentDevObj ? currentDevObj.name : 'No device registered'}
           </div>
         </div>
 
@@ -274,10 +275,10 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onBackToHome }) =>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <span className="status-dot status-dot-grey" />
-            <span style={{ fontSize: '14px', color: '#DDD', fontWeight: 500 }}>Software Simulator</span>
+            <span style={{ fontSize: '14px', color: '#DDD', fontWeight: 500 }}>{currentDevObj ? currentDevObj.hardware_label : '—'}</span>
           </div>
           <div style={{ fontSize: '11px', color: '#777', marginTop: '4px' }}>
-            Hardware RoT (Caliptra) Pending
+            {currentDevObj ? currentDevObj.hardware_description : ''}
           </div>
         </div>
 
@@ -364,6 +365,10 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onBackToHome }) =>
               <span>Execute Authentication Flow</span>
               <ArrowRight size={15} />
             </button>
+            <div style={{ fontSize: '11px', color: '#777', marginTop: '8px', textAlign: 'center' }}>
+              <span className="badge badge-simulated" style={{ marginRight: '6px' }}>Simulated</span>
+              Runs the server-side simulator for SIM-DEV-ZED-001 (demo key).
+            </div>
           </div>
 
           {/* Live Verifier Result Container (Refined border & typography) */}
@@ -398,7 +403,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onBackToHome }) =>
                   </div>
                 )}
                 <div style={{ fontSize: '11px', color: '#555', marginTop: '4px' }}>
-                  {lastVerifyResult.hardware_notice}
+                  {lastVerifyResult.hardware_notice ?? ''}
                 </div>
               </div>
             ) : (
@@ -415,7 +420,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onBackToHome }) =>
                 SECURITY TESTS
               </div>
               <div style={{ fontSize: '12px', color: '#777', marginTop: '2px' }}>
-                Adversarial test vectors against the zero-trust gateway.
+                Simulated attack scenarios run by the server-side simulator against the verifier.
               </div>
             </div>
 
@@ -531,6 +536,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onBackToHome }) =>
               <thead>
                 <tr>
                   <th>Device</th>
+                  <th>Source</th>
                   <th>Temp</th>
                   <th>Session</th>
                   <th>Time</th>
@@ -539,7 +545,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onBackToHome }) =>
               <tbody>
                 {readings.length === 0 ? (
                   <tr>
-                    <td colSpan={4} style={{ textAlign: 'center', color: '#555', padding: '24px 0' }}>
+                    <td colSpan={5} style={{ textAlign: 'center', color: '#555', padding: '24px 0' }}>
                       No sensor telemetry admitted yet. Authenticate to submit data.
                     </td>
                   </tr>
@@ -547,6 +553,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onBackToHome }) =>
                   readings.slice(0, 5).map(r => (
                     <tr key={r.id}>
                       <td className="font-mono" style={{ color: '#F5F5F5' }}>{r.device_id}</td>
+                      <td><span className={badgeClassFor(r.is_simulated)}>{sourceLabelFor(r.is_simulated)}</span></td>
                       <td style={{ color: '#10B981', fontWeight: 500 }}>{r.temperature_celsius.toFixed(1)} °C</td>
                       <td className="font-mono" style={{ fontSize: '10px', color: '#666' }}>
                         {r.authenticated_session_id ? `${r.authenticated_session_id.slice(0, 10)}...` : '—'}
@@ -588,7 +595,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onBackToHome }) =>
             <div className="disclaimer-box" style={{ fontSize: '11px', padding: '12px 14px' }}>
               <AlertTriangle size={15} style={{ color: '#888', flexShrink: 0, marginTop: '1px' }} />
               <div>
-                <strong style={{ color: '#CCC' }}>Hardware Limitation Disclosure:</strong> In this prototype, firmware measurements are calculated in software. On the physical <strong>ZedBoard XC7Z020</strong>, measurements will be computed directly by <strong>Caliptra silicon hardware</strong> during immutable boot.
+                <strong style={{ color: '#CCC' }}>Firmware measurement:</strong> In this prototype the device reports its own SHA-256 firmware measurement in software. <strong>Planned:</strong> measurement from the Caliptra-derived SHA-512/384 accelerator in the ZedBoard's FPGA fabric.
               </div>
             </div>
           </div>

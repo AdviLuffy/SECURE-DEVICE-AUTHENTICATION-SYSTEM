@@ -138,7 +138,7 @@ export const App: React.FC = () => {
             <span>{isOnline ? 'LIVE API' : 'API OFFLINE'}</span>
           </div>
 
-          {/* Simulated device indicator */}
+          {/* Registered device types (derived from each device's hardware_type) */}
           <div
             style={{
               display: 'flex',
@@ -155,7 +155,11 @@ export const App: React.FC = () => {
             }}
           >
             <Cpu size={11} color="#666" />
-            <span>SIMULATOR: ACTIVE</span>
+            <span>
+              {health
+                ? `Simulated: ${health.devices_by_hardware_type?.SIMULATED ?? 0} · ZedBoard Prototype: ${health.devices_by_hardware_type?.ZEDBOARD_PROTOTYPE ?? 0}`
+                : 'Devices: —'}
+            </span>
           </div>
 
         </div>

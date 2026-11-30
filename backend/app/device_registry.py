@@ -130,7 +130,7 @@ def seed_default_device(registry: DeviceRegistry):
     if not existing:
         registry.register_device(
             device_id=device_id,
-            name="Xilinx ZedBoard Zynq-7000 XC7Z020 (Software Simulator)",
+            name="Simulated ZedBoard device (server-side simulator)",
             public_key_hex=public_key_hex,
             expected_firmware_hash=APPROVED_DEMO_FIRMWARE_HASH,
             hardware_type="SIMULATED",

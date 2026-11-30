@@ -3,7 +3,10 @@ export interface Device {
   name: string;
   public_key_hex: string;
   expected_firmware_hash: string;
-  hardware_type: string;
+  hardware_type: 'SIMULATED' | 'ZEDBOARD_PROTOTYPE' | string;
+  /** Display label derived by the backend from hardware_type (e.g. "Simulated"). */
+  hardware_label: string;
+  hardware_description: string;
   status: string;
   created_at: string;
   last_authenticated_at: string | null;
@@ -39,8 +42,9 @@ export interface VerificationResult {
   session_token_prefix?: string | null;
   session_expires_at?: number;
   firmware_verified: boolean;
-  is_simulated: boolean;
-  hardware_notice: string;
+  /** Derived from the device's hardware_type; null when the device is unknown. */
+  is_simulated: boolean | null;
+  hardware_notice: string | null;
 }
 
 export interface SensorReading {
@@ -86,4 +90,5 @@ export interface HealthStatus {
   active_sessions_count: number;
   timestamp: number;
   hardware_status: string;
+  devices_by_hardware_type: Record<string, number>;
 }

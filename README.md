@@ -1,19 +1,19 @@
 # Secure Device Authentication System
 
-A zero-trust cryptographic device identity and firmware attestation gateway designed for edge IoT devices before sensor data ingestion.
+Prototype secure device authentication system for a Zynq-7000 ZedBoard. Ed25519 challenge-response authentication with replay protection; sensor readings accepted only from authenticated sessions. Hardware path (in progress): BME280 temperature sensor and a Caliptra-derived SHA-512/384 hash accelerator in the FPGA fabric. Keys are currently held in software.
 
-> **Hardware Target:** Designed for deployment to a **Xilinx ZedBoard Zynq-7000 XC7Z020** with an integrated **Caliptra open-source Root of Trust (RoT)**.
-> **Current Prototype Status:** Software device simulator modeling the exact intended cryptographic challenge-response protocol. Software-generated evidence is explicitly marked as simulated and not hardware-backed.
+> **Hardware path (in progress):** Digilent ZedBoard (Zynq-7000 XC7Z020) with a BME280 temperature sensor and a Caliptra-derived SHA-512/384 hash accelerator in the FPGA fabric. Keys are currently held in software.
+> **Current status:** the dashboard and tests use a simulated device (`SIM-DEV-ZED-001`, labelled Simulated) whose demo key is held by a server-side simulator. No ZedBoard data is connected yet.
 
 ---
 
 ## 1. Project Architecture
 
-The Secure Device Authentication System enforces a strict zero-trust boundary: **no sensor telemetry is ingested unless the device passes cryptographic identity verification, challenge replay protection, and firmware integrity measurement.**
+The Secure Device Authentication System enforces a strict zero-trust boundary: **no sensor telemetry is ingested unless the device passes Ed25519 signature verification over a fresh single-use nonce and its reported firmware measurement matches the approved value.**
 
 ```
    ┌─────────────────────────────────────────────────────────┐
-   │             Edge Device (ZedBoard Simulator)            │
+   │                 Edge Device (Simulated)                 │
    │                                                         │
    │  Private Key (Ed25519)     Firmware Measurement (SHA256) │
    └────────────────────────────┬────────────────────────────┘
@@ -26,7 +26,7 @@ The Secure Device Authentication System enforces a strict zero-trust boundary: *
         3. POST /api/authentication/verify                   │
            (Canonical Evidence + Ed25519 Signature)          ▼
         ◄─────────────────────────────────────────────  Server Gateway
-                                                        (FastAPI + RoT Policy)
+                                                        (FastAPI + firmware policy)
         4. Atomic Nonce Consumption (Replay check)           │
         5. Ed25519 Public Key Verification                   │
         6. Firmware Measurement Policy Check                 │
@@ -42,10 +42,10 @@ The Secure Device Authentication System enforces a strict zero-trust boundary: *
 
 ## 2. Cryptographic Protocol Specifications
 
-1. **Digital Signatures:** Ed25519 (RFC 8032) deterministic public-key cryptography. Raw 32-byte public keys registered with verifier; private keys reside solely in edge memory.
-2. **Firmware Integrity Measurement:** SHA-256 (FIPS 180-4) measurement compared against server-mandated approved policy baseline.
+1. **Digital Signatures:** Ed25519 (RFC 8032) deterministic public-key cryptography. Raw 32-byte public keys registered with verifier. Keys are currently held in software: the simulated device's demo key is held by the server-side simulator.
+2. **Firmware Integrity Measurement:** SHA-256 (FIPS 180-4) measurement compared against server-mandated approved policy baseline (reported by the device; not a hardware-measured boot).
 3. **Replay Protection:** 256-bit cryptographically secure pseudorandom nonces generated with `secrets.token_hex(32)`. Atomic check-and-consume transaction prevents race conditions and re-injection attacks.
-4. **Deterministic Canonical Serialization:** Canonical JSON format with alphabetically sorted keys and whitespace-stripped separators (`separators=(',', ':')`). Guarantees zero signature malleability.
+4. **Deterministic Canonical Serialization:** Canonical JSON format with alphabetically sorted keys and whitespace-stripped separators (`separators=(',', ':')`). Device and server sign and verify exactly the same bytes.
 5. **Session Authorization:** Ephemeral session tokens (`dauth_<token_urlsafe>`) issued upon successful attestation, strictly bound to the authenticated `device_id`. Submissions using a different device ID or expired session are rejected with HTTP 403 / 401.
 
 ---
@@ -59,12 +59,12 @@ The Secure Device Authentication System enforces a strict zero-trust boundary: *
 | `POST` | `/api/devices/register` | Register new trusted device | `X-Admin-API-Key` |
 | `POST` | `/api/authentication/challenge` | Generate fresh single-use nonce | Public |
 | `POST` | `/api/authentication/verify` | Verify signed evidence & issue session token | Public |
-| `GET` | `/api/authentication/history` | Audit log of attestation outcomes | Public |
+| `GET` | `/api/authentication/history` | Audit log of attestation outcomes | Open in development; session token or `X-Admin-API-Key` when `APP_ENV=production` or `REQUIRE_TELEMETRY_AUTH=true` |
 | `POST` | `/api/sensor/readings` | Ingest temperature telemetry | `X-Device-Session-Token` |
-| `GET` | `/api/sensor/readings` | Retrieve verified sensor data | Public |
-| `POST` | `/api/sensor/sessions/revoke` | Revoke active session token | Public / Admin |
-| `GET` | `/api/security/events` | Inspect real-time intrusion & security telemetry | Public |
-| `POST` | `/api/simulator/execute` | Trigger simulator test scenarios | Public (Dev Helper) |
+| `GET` | `/api/sensor/readings` | Retrieve verified sensor data | Open in development; session token or `X-Admin-API-Key` when `APP_ENV=production` or `REQUIRE_TELEMETRY_AUTH=true` |
+| `POST` | `/api/sensor/sessions/revoke` | Revoke active session token | The session's own token, or `X-Admin-API-Key` |
+| `GET` | `/api/security/events` | Inspect real-time intrusion & security telemetry | Open in development; session token or `X-Admin-API-Key` when `APP_ENV=production` or `REQUIRE_TELEMETRY_AUTH=true` |
+| `POST` | `/api/simulator/execute` | Trigger simulator test scenarios | Loopback clients only (outside production), or `X-Admin-API-Key` |
 
 ---
 
@@ -79,6 +79,12 @@ The Secure Device Authentication System enforces a strict zero-trust boundary: *
 ```bash
 # Navigate to backend directory
 cd backend
+
+# Create your local config and set ADMIN_API_KEY in it.
+# The backend refuses to start if the key is missing, shorter than 32
+# characters, or a published default. Generate one with:
+#   python -c "import secrets; print(secrets.token_urlsafe(32))"
+cp .env.example .env
 
 # Install dependencies
 pip install -r requirements.txt
@@ -108,7 +114,7 @@ The Command Center will be available at `http://localhost:5173`.
 
 ## 5. Automated Tests
 
-The backend includes a comprehensive 15-test automated test suite covering all security edge cases:
+The backend test suite (112 tests at the time of writing) runs against a temporary database, so it never touches `backend/secure_auth.db`:
 
 ```bash
 cd backend
@@ -131,6 +137,8 @@ python -m pytest -v
 13. `test_13_malformed_requests_and_invalid_field_types` — Pydantic boundary validation enforced.
 14. `test_14_unauthorized_device_registry_modification` — Modifying registry without `X-Admin-API-Key` rejected (HTTP 403).
 15. `test_15_security_events_telemetry_and_zero_trust` — Audit trail records and telemetry verified.
+
+Newer test files cover the audit fixes: `test_session_token_exposure.py`, `test_session_revocation_scope.py`, `test_simulator_endpoint_hardening.py`, `test_db_isolation.py`, `test_admin_key_policy.py`, `test_python_compat.py`, `test_input_bounds.py`, `test_error_leakage.py`, `test_hardware_labelling.py`.
 
 ---
 
@@ -157,9 +165,12 @@ python -m simulator.device_simulator --unauthorized-sensor
 
 ---
 
-## 7. Roadmap Before Physical ZedBoard Silicon Integration
+## 7. Roadmap
 
-1. **Caliptra RoT RTL Instantiation:** Synthesize and instantiate the Caliptra IP core inside the Xilinx Zynq-7000 XC7Z020 programmable logic fabric.
-2. **DICE Boot Architecture:** Configure DICE (Device Identifier Composition Engine) so that private keys are derived directly from silicon Unique Device Secret (UDS).
-3. **Hardware PCR Registers:** Connect measurement registers to Caliptra's hardware Platform Configuration Registers (PCRs), replacing software-calculated SHA-256 digests.
-4. **Physical Sensor Interface:** Bind physical I2C/SPI temperature sensors (e.g. ADT7420 or onboard AMS) to the gated session transmission service.
+**In progress**
+- Caliptra-derived SHA-512/384 hash accelerator in the FPGA fabric (not a full Caliptra RoT).
+- BME280 temperature sensor read by FPGA logic; Cortex-A9 firmware sends readings over UART.
+
+**Planned**
+- UART→HTTP gateway that forwards the board's messages to this server.
+- Registering the board as a `ZEDBOARD_PROTOTYPE` device.

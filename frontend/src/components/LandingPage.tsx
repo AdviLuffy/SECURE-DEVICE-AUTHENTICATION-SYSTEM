@@ -5,6 +5,7 @@ import {
   CheckCircle
 } from 'lucide-react';
 import type { Device, HealthStatus, SecurityEvent } from '../types';
+import { badgeClassFor } from '../hardware';
 
 interface LandingPageProps {
   onEnterCommandCenter: () => void;
@@ -97,7 +98,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             margin: '0 auto 40px'
           }}
         >
-          A hardware-rooted security system designed to verify device identity and firmware integrity before accepting sensor data.
+          Prototype secure device authentication system for a Zynq-7000 ZedBoard. Ed25519 challenge-response authentication with replay protection; sensor readings accepted only from authenticated sessions.
         </p>
 
         {/* Hero Actions */}
@@ -133,8 +134,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           <div className="disclaimer-box" style={{ textAlign: 'left', backgroundColor: 'rgba(10, 10, 10, 0.7)' }}>
             <Cpu size={16} style={{ color: '#737373', flexShrink: 0, marginTop: '2px' }} />
             <div>
-              <span style={{ color: '#E5E5E5', fontWeight: 500 }}>Software Prototype Status:</span>{' '}
-              The current implementation is a software device simulator modeling the cryptographic challenge-response protocol planned for a <strong>Xilinx ZedBoard Zynq-7000 XC7Z020</strong> with a <strong>Caliptra hardware Root of Trust</strong>. Physical hardware integration is pending.
+              <span style={{ color: '#E5E5E5', fontWeight: 500 }}>Prototype status:</span>{' '}
+              Hardware path (in progress): BME280 temperature sensor and a Caliptra-derived SHA-512/384 hash accelerator in the FPGA fabric. Keys are currently held in software. Data from the simulated device is labelled Simulated.
             </div>
           </div>
         </div>
@@ -196,7 +197,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               In conventional IoT deployments, edge sensors submit telemetry directly to server endpoints using static API keys or claimed device identifiers. A compromised gateway or attacker in the middle can fabricate readings with impunity.
             </p>
             <p>
-              A server should never accept sensor readings solely because a client claims to be a known device. Trust must be earned dynamically: the server challenges the device, validates its cryptographic private key, inspects its boot firmware measurement, and confirms fresh single-use execution before admitting any reading.
+              A server should never accept sensor readings solely because a client claims to be a known device. Trust must be earned dynamically: the server challenges the device, verifies a signature made with the device's private key, checks the firmware measurement the device reports against an approved value, and requires a fresh single-use nonce before admitting any reading.
             </p>
             <div style={{ borderLeft: '1px solid #282828', paddingLeft: '16px', color: '#555', fontSize: '13px' }}>
               Zero trust means zero implicit acceptance: unauthenticated payloads are dropped at the ingress layer.
@@ -324,12 +325,12 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 color: '#F5F5F5'
               }}
             >
-              A software verifier.<br />A hardware-rooted future.
+              A software verifier.<br />A hardware path in progress.
             </h2>
           </div>
 
           <p style={{ fontSize: '15px', color: '#8E8E8E', lineHeight: 1.6 }}>
-            The current system provides full cryptographic protocol verification in software. Every component maps directly to the target hardware architecture: the software simulator models the Xilinx ZedBoard, the local private key simulates DICE eFuses, and the SHA-256 measurement models Caliptra PCR registers.
+            The verifier runs in software. Today the simulated device signs with a demo Ed25519 key held by the server-side simulator. On the ZedBoard prototype (in progress) the Ed25519 key is also held in software, and the firmware measurement is planned to come from a Caliptra-derived SHA-512/384 accelerator in the FPGA fabric.
           </p>
         </div>
 
@@ -344,7 +345,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           }}
         >
           <div style={{ fontSize: '11px', letterSpacing: '0.14em', textTransform: 'uppercase', color: '#686868', marginBottom: '24px' }}>
-            Zero-Trust Attestation Flow
+            Challenge-Response Flow
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '20px' }}>
@@ -353,7 +354,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <div style={{ fontSize: '11px', color: '#686868', marginBottom: '4px' }}>EDGE DEVICE (SIMULATED)</div>
               <div style={{ fontSize: '14px', color: '#F5F5F5', fontWeight: 600, marginBottom: '6px' }}>Private Key & Measurement</div>
               <div style={{ fontSize: '12px', color: '#888' }}>
-                Ed25519 signing key kept solely on device. Computes boot image SHA-256 hash.
+                Simulated: Ed25519 demo key held by the server-side simulator; reports the SHA-256 of a fixed demo firmware string.
               </div>
             </div>
 
@@ -387,23 +388,23 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         {/* ZedBoard Hardware Details */}
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '20px' }}>
           <div className="minimal-card">
-            <h4 style={{ fontSize: '14px', color: '#F5F5F5', marginBottom: '8px' }}>Caliptra Silicon RoT</h4>
+            <h4 style={{ fontSize: '14px', color: '#F5F5F5', marginBottom: '8px' }}>Hash accelerator (In progress)</h4>
             <p style={{ fontSize: '12px', color: '#888', lineHeight: 1.5 }}>
-              Open-source silicon Root of Trust IP core instantiated in the ZedBoard Zynq-7000 PL fabric, providing physical cryptographic boundary and immutable DICE key derivation.
+              Caliptra-derived SHA-512/384 hash accelerator in the ZedBoard's FPGA fabric. Not yet connected to this server.
             </p>
           </div>
 
           <div className="minimal-card">
-            <h4 style={{ fontSize: '14px', color: '#F5F5F5', marginBottom: '8px' }}>Measured Boot Chain</h4>
+            <h4 style={{ fontSize: '14px', color: '#F5F5F5', marginBottom: '8px' }}>Temperature sensor (In progress)</h4>
             <p style={{ fontSize: '12px', color: '#888', lineHeight: 1.5 }}>
-              On-chip ROM measures the initial bootloader and Cortex-A9 software before execution, storing cryptographically signed measurements in hardware PCR registers.
+              BME280 read by FPGA logic; Cortex-A9 firmware will send readings over UART to a gateway that forwards them to this server. Current readings are Simulated.
             </p>
           </div>
 
           <div className="minimal-card">
-            <h4 style={{ fontSize: '14px', color: '#F5F5F5', marginBottom: '8px' }}>Hardware Transparency</h4>
+            <h4 style={{ fontSize: '14px', color: '#F5F5F5', marginBottom: '8px' }}>Labelling</h4>
             <p style={{ fontSize: '12px', color: '#888', lineHeight: 1.5 }}>
-              The software simulator explicitly surfaces all limitations: software-calculated hashes are not claimed to be hardware-backed until physical silicon is attached.
+              Keys are currently held in software. Every device is shown as Simulated or ZedBoard Prototype, and simulated readings are always marked Simulated.
             </p>
           </div>
         </div>
@@ -468,8 +469,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 GATEWAY: {health ? health.app_name : 'OFFLINE'}
               </span>
             </div>
-            <span className="badge badge-simulated">
-              {currentDev ? currentDev.hardware_type : 'SIMULATED'}
+            <span className={badgeClassFor(currentDev?.is_simulated)}>
+              {currentDev ? currentDev.hardware_label : '—'}
             </span>
           </div>
 
@@ -480,7 +481,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 DEVICE ID
               </div>
               <div className="font-mono" style={{ fontSize: '14px', color: '#F5F5F5' }}>
-                {currentDev ? currentDev.device_id : 'SIM-DEV-ZED-001'}
+                {currentDev ? currentDev.device_id : '—'}
               </div>
             </div>
 
@@ -580,7 +581,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               1. Cryptographic Identity
             </h3>
             <p style={{ fontSize: '13px', color: '#888', lineHeight: 1.6 }}>
-              Device authenticity is proven using Ed25519 digital signatures. The private key never leaves the edge device memory or physical silicon, preventing identity cloning or spoofing.
+              Device identity is checked with an Ed25519 signature over a fresh server nonce. Keys are currently held in software, so this does not yet protect against key extraction.
             </p>
           </div>
 
@@ -589,7 +590,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               2. Firmware Integrity
             </h3>
             <p style={{ fontSize: '13px', color: '#888', lineHeight: 1.6 }}>
-              The device attests its firmware measurement before communication is accepted. A tampered binary or rootkit produces a hash mismatch and is immediately rejected by policy.
+              The device includes its firmware measurement in its signed evidence, and the server rejects any value that doesn't match the approved one. The measurement is reported by device software; it is not a hardware-measured boot.
             </p>
           </div>
 
@@ -649,7 +650,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             SECURE DEVICE AUTHENTICATION SYSTEM
           </div>
           <div>
-            Software Prototype Modeling Zero-Trust Challenge-Response Attestation • Caliptra Hardware RoT on Xilinx ZedBoard XC7Z020 Roadmap
+            Prototype • Ed25519 challenge-response • ZedBoard hardware path in progress
           </div>
         </div>
       </section>

@@ -112,4 +112,11 @@ def test_15_security_events_telemetry_and_zero_trust():
     assert health_resp.status_code == 200
     health = health_resp.json()
     assert health["status"] == "HEALTHY"
-    assert "SIMULATOR_ACTIVE" in health["hardware_status"]
+    # hardware_status is derived from the registered devices' hardware_type (item 9),
+    # so it must agree with the device list rather than contain a fixed string.
+    devices = client.get("/api/devices").json()
+    counts = health["devices_by_hardware_type"]
+    assert sum(counts.values()) == len(devices)
+    # Unrecognised legacy types are counted as simulated, matching each device's is_simulated.
+    assert counts["SIMULATED"] == sum(1 for d in devices if d["is_simulated"])
+    assert f'{counts["SIMULATED"]} simulated' in health["hardware_status"]

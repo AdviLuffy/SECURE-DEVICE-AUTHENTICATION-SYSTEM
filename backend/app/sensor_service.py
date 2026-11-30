@@ -15,6 +15,8 @@ from pathlib import Path
 from app.config import settings
 from app.crypto import calculate_sha256
 from app.audit_log import audit_logger
+from app.device_registry import device_registry
+from app import hardware
 
 
 class SensorService:
@@ -240,6 +242,9 @@ class SensorService:
         # Accept reading. Only the non-secret token prefix is stored/returned as the
         # session reference; the raw bearer token is never persisted or echoed back.
         session_ref = session["token_prefix"]
+        # Simulated/real label comes from the registered device's hardware_type.
+        device = device_registry.get_device(device_id)
+        reading_is_simulated = hardware.is_simulated(device.get("hardware_type") if device else None)
         now = timestamp or time.time()
         now_iso = datetime.datetime.fromtimestamp(now, tz=datetime.timezone.utc).isoformat()
         reading_id = str(uuid.uuid4())
@@ -248,14 +253,15 @@ class SensorService:
                 INSERT INTO sensor_readings (
                     id, device_id, temperature_celsius, timestamp, timestamp_iso,
                     authenticated_session_id, is_simulated, integrity_verified
-                ) VALUES (?, ?, ?, ?, ?, ?, 1, 1)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 1)
             """, (
                 reading_id,
                 device_id,
                 float(temperature_celsius),
                 now,
                 now_iso,
-                session_ref
+                session_ref,
+                1 if reading_is_simulated else 0
             ))
             conn.commit()
 
@@ -274,7 +280,7 @@ class SensorService:
             "timestamp": now,
             "timestamp_iso": now_iso,
             "authenticated_session_id": session_ref,
-            "is_simulated": True,
+            "is_simulated": reading_is_simulated,
             "integrity_verified": True
         }
         return True, "SUCCESS", reading

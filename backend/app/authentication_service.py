@@ -13,6 +13,7 @@ from app.device_registry import device_registry
 from app.replay_protection import replay_manager
 from app.sensor_service import sensor_service
 from app.audit_log import audit_logger
+from app import hardware
 from app.crypto import verify_signature
 from app.schemas import AuthenticationEvidence, VerificationResult
 
@@ -53,6 +54,12 @@ class AuthenticationService:
                 firmware_verified=False
             )
 
+        # Labels derived from the registered hardware_type (app.hardware), never hard-coded.
+        hw_labels = {
+            "is_simulated": hardware.is_simulated(device.get("hardware_type")),
+            "hardware_notice": hardware.notice(device.get("hardware_type")),
+        }
+
         if device.get("status") == "REVOKED":
             reason = "ERR_DEVICE_REVOKED"
             audit_logger.log_security_event(
@@ -76,7 +83,8 @@ class AuthenticationService:
                 status="REJECTED",
                 reason_code=reason,
                 message="Device trust status has been revoked.",
-                firmware_verified=False
+                firmware_verified=False,
+                **hw_labels
             )
 
         # Step 2: Validate challenge nonce with replay protection
@@ -116,7 +124,8 @@ class AuthenticationService:
                 status="REJECTED",
                 reason_code=replay_reason,
                 message=msg_map.get(replay_reason, f"Challenge validation failed: {replay_reason}"),
-                firmware_verified=False
+                firmware_verified=False,
+                **hw_labels
             )
 
         # Step 3: Cryptographic signature verification using registered public key
@@ -154,7 +163,8 @@ class AuthenticationService:
                 status="REJECTED",
                 reason_code=reason,
                 message="Cryptographic signature verification failed. Private key mismatch or tampered payload.",
-                firmware_verified=False
+                firmware_verified=False,
+                **hw_labels
             )
 
         # Step 4: Firmware measurement verification against server policy (constant-time comparison)
@@ -186,7 +196,8 @@ class AuthenticationService:
                 status="REJECTED",
                 reason_code=reason,
                 message="Firmware integrity verification failed: measurement does not match the approved policy.",
-                firmware_verified=False
+                firmware_verified=False,
+                **hw_labels
             )
 
         # Step 5: All checks passed - create authenticated session
@@ -222,8 +233,7 @@ class AuthenticationService:
             session_token=session["session_token"],
             session_expires_at=session["expires_at"],
             firmware_verified=True,
-            is_simulated=(device.get("hardware_type") == "SIMULATED"),
-            hardware_notice="Simulated Software Device. Firmware measurement verified against server policy; hardware Root of Trust (Caliptra on ZedBoard) not yet attached."
+            **hw_labels
         )
 
 
