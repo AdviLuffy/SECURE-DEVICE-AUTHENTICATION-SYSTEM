@@ -498,7 +498,7 @@ def _redact_verification(result: dict) -> dict:
 @app.post("/api/simulator/execute")
 def execute_simulator_scenario(
     request: Request,
-    scenario: str = Query(..., description="honest_auth | tamper_sig | tamper_firmware | replay_nonce | honest_sensor | unauthorized_sensor | spoofed_sensor"),
+    scenario: str = Query(..., description="honest_auth | tamper_sig | tamper_firmware | replay_nonce | honest_sensor | unauthorized_sensor | spoofed_sensor | expired_session"),
     temperature_celsius: Optional[float] = Query(None, ge=-50.0, le=150.0, description="honest_sensor only: value to submit (random if omitted)"),
     x_admin_api_key: Optional[str] = Header(None, alias="X-Admin-API-Key")
 ):
@@ -610,6 +610,8 @@ def execute_simulator_scenario(
         return {
             "scenario": scenario,
             "replayed_nonce": nonce,
+            "challenge_nonce": nonce,
+            "evidence_submitted": evidence.model_dump(),
             "first_attempt": _redact_verification(first_result.model_dump()),
             "replay_attempt": _redact_verification(replay_result.model_dump())
         }
@@ -725,6 +727,65 @@ def execute_simulator_scenario(
             "success": success,
             "reason_code": reason,
             "status": "REJECTED"
+        }
+
+    elif scenario == "expired_session":
+        # Authenticate normally to obtain a FRESH, separate session (not the held one).
+        challenge = replay_manager.create_challenge(device_id)
+        nonce = challenge["nonce"]
+        now = int(time.time())
+        sig = sign_evidence(
+            private_key=private_key,
+            device_id=device_id,
+            nonce=nonce,
+            firmware_measurement=APPROVED_DEMO_FIRMWARE_HASH,
+            protocol_version="1.0",
+            timestamp=now
+        )
+        evidence = AuthenticationEvidence(
+            device_id=device_id,
+            nonce=nonce,
+            firmware_measurement=APPROVED_DEMO_FIRMWARE_HASH,
+            protocol_version="1.0",
+            timestamp=now,
+            signature=sig
+        )
+        auth_res = auth_service.verify_device_evidence(evidence, client_ip="127.0.0.1 (Simulator)")
+        if not auth_res.authenticated or not auth_res.session_token:
+            raise HTTPException(status_code=500, detail="Authentication step failed in simulator")
+        expired_token = auth_res.session_token
+        expired_prefix = expired_token[:12] + "..."
+
+        # Simulated expiry: move only THIS session's expiry into the past instead of
+        # waiting the real 300 s TTL. The token never leaves the server; no session is
+        # created or extended, and the TTL itself is unchanged.
+        sensor_service.expire_session_for_test(expired_token)
+        audit_logger.log_security_event(
+            event_type="SIMULATOR_SESSION_FORCED_EXPIRY",
+            severity="INFO",
+            device_id=device_id,
+            reason_code="SIMULATED_EXPIRY",
+            details={"session_prefix": expired_prefix,
+                     "note": "Simulator moved this session's expiry into the past (demo only)."}
+        )
+
+        # Submit through the normal ingestion path; it must be rejected and logged.
+        temp = temperature_celsius if temperature_celsius is not None else 23.0
+        success, reason, reading = sensor_service.submit_reading(
+            session_token=expired_token,
+            device_id=device_id,
+            temperature_celsius=temp
+        )
+        return {
+            "scenario": scenario,
+            "challenge_nonce": nonce,
+            "evidence_submitted": evidence.model_dump(),
+            "verification_result": _redact_verification(auth_res.model_dump()),
+            "session_token_prefix": expired_prefix,
+            "simulated_expiry": True,
+            "reading": reading,
+            "reason_code": None if success else reason,
+            "status": "ACCEPTED" if success else "REJECTED"
         }
 
     else:

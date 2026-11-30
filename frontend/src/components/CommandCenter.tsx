@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   RefreshCw,
   AlertTriangle,
@@ -6,7 +6,8 @@ import {
   XCircle,
   ArrowLeft,
   ArrowRight,
-  Lock
+  Lock,
+  Clock
 } from 'lucide-react';
 import { api } from '../api';
 import type {
@@ -18,12 +19,38 @@ import type {
   HealthStatus
 } from '../types';
 import { badgeClassFor, sourceLabelFor } from '../hardware';
+import { outcomeOf, shorten, compareFirmware } from '../demo';
+import type { ProtocolRun } from '../demo';
 
 interface CommandCenterProps {
   onBackToHome: () => void;
+  /** Which dock view to show: the authentication workflow or the security audit trail. */
+  view?: 'auth' | 'security';
 }
 
-export const CommandCenter: React.FC<CommandCenterProps> = ({ onBackToHome }) => {
+interface Snapshot {
+  health: HealthStatus | null;
+  healthError: string | null;
+  devices: Device[];
+  events: SecurityEvent[];
+  history: AuthHistoryRecord[];
+  readings: SensorReading[];
+}
+
+// Fetches everything the page shows. Pure: no React state is touched here.
+async function fetchSnapshot(): Promise<Snapshot> {
+  let healthError: string | null = null;
+  const [health, devices, events, history, readings] = await Promise.all([
+    api.getHealth().catch((e: Error) => { healthError = e.message; return null; }),
+    api.listDevices().catch(() => [] as Device[]),
+    api.getSecurityEvents().catch(() => [] as SecurityEvent[]),
+    api.getAuthHistory().catch(() => [] as AuthHistoryRecord[]),
+    api.getSensorReadings().catch(() => [] as SensorReading[])
+  ]);
+  return { health, healthError, devices, events, history, readings };
+}
+
+export const CommandCenter: React.FC<CommandCenterProps> = ({ onBackToHome, view = 'auth' }) => {
   // State
   const [devices, setDevices] = useState<Device[]>([]);
   const [selectedDevice, setSelectedDevice] = useState<string>('SIM-DEV-ZED-001');
@@ -36,6 +63,8 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onBackToHome }) =>
   // Only the non-secret prefix of the simulated device's session; the token stays server-side.
   const [simSessionPrefix, setSimSessionPrefix] = useState<string>('');
   const [lastVerifyResult, setLastVerifyResult] = useState<VerificationResult | null>(null);
+  // Real values from the last simulator run that exercised the auth protocol (live strip).
+  const [lastRun, setLastRun] = useState<ProtocolRun | null>(null);
   
   // Loading & error states
   const [isLoading, setIsLoading] = useState<boolean>(false);
@@ -48,27 +77,24 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onBackToHome }) =>
   // Active operational log tab
   const [activeLogTab, setActiveLogTab] = useState<'events' | 'history'>('events');
 
-  // Initial and periodic sync
+  // Apply a fetched snapshot to state (setters only, so this callback is stable).
+  const applySnapshot = useCallback((snap: Snapshot) => {
+    setBackendError(snap.healthError);
+    if (snap.health) setHealth(snap.health);
+    setDevices(snap.devices);
+    setEvents(snap.events);
+    setAuthHistory(snap.history);
+    setReadings(snap.readings);
+    if (snap.devices.length > 0) {
+      setSelectedDevice(current => current || snap.devices[0].device_id);
+    }
+  }, []);
+
+  // Manual refresh (button and after actions): shows the loading state.
   const refreshAllData = async () => {
     setIsLoading(true);
-    setBackendError(null);
     try {
-      const [h, devList, evList, histList, readList] = await Promise.all([
-        api.getHealth().catch(e => { setBackendError(e.message); return null; }),
-        api.listDevices().catch(() => []),
-        api.getSecurityEvents().catch(() => []),
-        api.getAuthHistory().catch(() => []),
-        api.getSensorReadings().catch(() => [])
-      ]);
-
-      if (h) setHealth(h);
-      setDevices(devList);
-      setEvents(evList);
-      setAuthHistory(histList);
-      setReadings(readList);
-      if (devList.length > 0 && !selectedDevice) {
-        setSelectedDevice(devList[0].device_id);
-      }
+      applySnapshot(await fetchSnapshot());
     } catch (err: any) {
       setBackendError(err.message || 'Failed to connect to backend.');
     } finally {
@@ -76,33 +102,46 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onBackToHome }) =>
     }
   };
 
+  // Initial and periodic sync: state is only set asynchronously, after each fetch.
   useEffect(() => {
-    refreshAllData();
-    const interval = setInterval(refreshAllData, 10000);
-    return () => clearInterval(interval);
-  }, []);
+    let active = true;
+    const load = () => {
+      fetchSnapshot()
+        .then(snap => { if (active) applySnapshot(snap); })
+        .catch((err: Error) => { if (active) setBackendError(err.message); });
+    };
+    load();
+    const interval = setInterval(load, 10000);
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
+  }, [applySnapshot]);
 
-  // Simulator Scenario Trigger
+  // Simulator Scenario Trigger (all results come from the server-side simulator: Simulated)
   const handleRunScenario = async (scenarioName: string, label: string) => {
     setIsLoading(true);
-    setActionMessage({ text: `Executing ${label}...`, type: 'info' });
+    setActionMessage({ text: `Executing ${label} (Simulated)...`, type: 'info' });
     try {
       const res = await api.executeSimulatorScenario(scenarioName);
-      
-      if (res.verification_result) {
-        setLastVerifyResult(res.verification_result);
-        if (res.verification_result.session_token_prefix) {
-          setSimSessionPrefix(res.verification_result.session_token_prefix);
-        }
-      } else if (res.first_attempt && res.replay_attempt) {
-        setLastVerifyResult(res.replay_attempt);
+      const outcome = outcomeOf(label, res);
+
+      if (outcome.run) {
+        setLastRun(outcome.run);
+        if (outcome.run.result) setLastVerifyResult(outcome.run.result);
+      }
+      // Only a successful honest auth gives the simulated device a session it keeps using.
+      if (scenarioName === 'honest_auth' && res.verification_result?.authenticated && outcome.sessionPrefix) {
+        setSimSessionPrefix(outcome.sessionPrefix);
       }
 
-      if (res.status === 'ACCEPTED' || res.verification_result?.authenticated) {
-        setActionMessage({ text: `✓ ${label} succeeded: Attestation checks passed.`, type: 'success' });
+      if (outcome.ok) {
+        setActionMessage({ text: `✓ ${label} (Simulated): accepted.`, type: 'success' });
       } else {
-        const reason = res.reason_code || res.verification_result?.reason_code || 'REJECTED';
-        setActionMessage({ text: `✗ ${label}: Server correctly rejected (${reason}).`, type: 'error' });
+        setActionMessage({
+          text: `✗ ${label} (Simulated): server rejected with ${outcome.reasonCode ?? 'no reason code returned'}.`,
+          type: 'error'
+        });
       }
 
       await refreshAllData();
@@ -113,43 +152,35 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onBackToHome }) =>
     }
   };
 
-  // Submit manual sensor reading.
-  // Authorized path: the simulated device submits using the session it holds server-side.
-  // Unauthorized path: the browser posts directly with no session token (expected 401).
-  const handleSendSensor = async (useToken: boolean, spoofDevice: boolean = false) => {
+  // Submit a reading: the simulated device sends it using the session it holds server-side.
+  const handleSubmitReading = async () => {
     setIsLoading(true);
-    const targetDev = spoofDevice ? 'ROGUE-DEVICE-999' : selectedDevice;
-
     try {
-      let reading: SensorReading;
-      if (useToken) {
-        const res = await api.executeSimulatorScenario('honest_sensor', manualTemp);
-        if (res.status !== 'ACCEPTED' || !res.reading) {
-          throw new Error(res.reason_code || 'Reading rejected');
-        }
-        if (res.session_token_prefix) setSimSessionPrefix(res.session_token_prefix);
-        reading = res.reading;
-      } else {
-        reading = await api.submitSensorReading(targetDev, manualTemp, undefined);
+      const res = await api.executeSimulatorScenario('honest_sensor', manualTemp);
+      if (res.status !== 'ACCEPTED' || !res.reading) {
+        throw new Error(res.reason_code || 'no reason code returned');
       }
+      if (res.session_token_prefix) setSimSessionPrefix(res.session_token_prefix);
+      const reading: SensorReading = res.reading;
       setActionMessage({
         text: `✓ Telemetry Accepted (${sourceLabelFor(reading.is_simulated)}): ${reading.temperature_celsius}°C recorded under authenticated session ${reading.authenticated_session_id}`,
         type: 'success'
       });
-      await refreshAllData();
     } catch (err: any) {
-      setActionMessage({
-        text: `✗ Telemetry Rejected: ${err.message}`,
-        type: 'error'
-      });
-      await refreshAllData();
+      setActionMessage({ text: `✗ Telemetry Rejected (Simulated): ${err.message}`, type: 'error' });
     } finally {
+      await refreshAllData();
       setIsLoading(false);
     }
   };
 
   const currentDevObj = devices.find(d => d.device_id === selectedDevice) || devices[0];
   const latestReading = readings.length > 0 ? readings[0] : null;
+  const fwSubmitted = lastRun?.evidence?.firmware_measurement ?? null;
+  const fwExpected = currentDevObj?.expected_firmware_hash ?? null;
+  const fwMatch = compareFirmware(fwSubmitted, fwExpected);
+  const runResult = lastRun?.result ?? null;
+  const runSourceLabel = runResult?.is_simulated === false ? 'ZedBoard Prototype' : 'Simulated';
 
   return (
     <div style={{ maxWidth: '1200px', margin: '0 auto', padding: '40px 24px 150px' }}>
@@ -197,7 +228,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onBackToHome }) =>
 
         {/* Section Eyebrow */}
         <div style={{ marginBottom: '12px' }}>
-          <span className="section-num">SECURITY OPERATIONS / 01</span>
+          <span className="section-num">{view === 'security' ? 'SECURITY OPERATIONS / 02' : 'SECURITY OPERATIONS / 01'}</span>
           <div className="accent-line-left" />
         </div>
 
@@ -212,12 +243,14 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onBackToHome }) =>
             margin: '0 0 10px'
           }}
         >
-          Command Center
+          {view === 'security' ? 'Security Events' : 'Command Center'}
         </h1>
 
         {/* Supporting Copy */}
         <p style={{ fontSize: '15px', color: '#8E8E8E', margin: 0, maxWidth: '640px', lineHeight: 1.6 }}>
-          Device identity, firmware integrity, and sensor access.
+          {view === 'security'
+            ? 'Audit trail of security events and authentication attempts.'
+            : 'Device identity, firmware integrity, and sensor access.'}
         </p>
       </div>
 
@@ -316,6 +349,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onBackToHome }) =>
       {/* ================================================================= */}
       {/* MAIN OPERATIONAL SPLIT LAYOUT                                     */}
       {/* ================================================================= */}
+      {view !== 'security' && (
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(12, 1fr)', gap: '32px', marginBottom: '40px' }}>
         
         {/* PRIMARY AREA: Authentication Workflow & Attack Testing (7 cols) */}
@@ -334,24 +368,52 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onBackToHome }) =>
             </p>
           </div>
 
-          {/* Sequential 4-Step Indicator */}
+          {/* Live 4-step protocol view: lit from the REAL values of the last run */}
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+            <span style={{ fontSize: '10px', letterSpacing: '0.14em', textTransform: 'uppercase', color: '#686868' }}>
+              {lastRun ? `Last run: ${lastRun.label}` : 'No run yet'}
+            </span>
+            {lastRun && <span className={badgeClassFor(runResult?.is_simulated)}>{runSourceLabel}</span>}
+          </div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '10px', marginBottom: '24px' }}>
-            <div style={{ padding: '10px 12px', borderLeft: '1px solid #242424' }}>
-              <div style={{ fontSize: '9px', letterSpacing: '0.1em', color: '#555', textTransform: 'uppercase' }}>STEP 01</div>
-              <div style={{ fontSize: '12px', color: '#DDD', fontWeight: 500 }}>Nonce</div>
-            </div>
-            <div style={{ padding: '10px 12px', borderLeft: '1px solid #242424' }}>
-              <div style={{ fontSize: '9px', letterSpacing: '0.1em', color: '#555', textTransform: 'uppercase' }}>STEP 02</div>
-              <div style={{ fontSize: '12px', color: '#DDD', fontWeight: 500 }}>Evidence</div>
-            </div>
-            <div style={{ padding: '10px 12px', borderLeft: '1px solid #242424' }}>
-              <div style={{ fontSize: '9px', letterSpacing: '0.1em', color: '#555', textTransform: 'uppercase' }}>STEP 03</div>
-              <div style={{ fontSize: '12px', color: '#DDD', fontWeight: 500 }}>Verify</div>
-            </div>
-            <div style={{ padding: '10px 12px', borderLeft: '1px solid #242424' }}>
-              <div style={{ fontSize: '9px', letterSpacing: '0.1em', color: '#10B981', textTransform: 'uppercase' }}>STEP 04</div>
-              <div style={{ fontSize: '12px', color: '#DDD', fontWeight: 500 }}>Authorize</div>
-            </div>
+            {[
+              {
+                step: 'STEP 01', title: 'Nonce',
+                state: lastRun?.nonce ? 'done' : 'idle',
+                lines: [lastRun?.nonce ? shorten(lastRun.nonce) : '—']
+              },
+              {
+                step: 'STEP 02', title: 'Evidence',
+                state: lastRun?.evidence ? 'done' : 'idle',
+                lines: lastRun?.evidence
+                  ? [`ts ${new Date(lastRun.evidence.timestamp * 1000).toLocaleTimeString()}`, `sig ${shorten(lastRun.evidence.signature)}`]
+                  : ['—']
+              },
+              {
+                step: 'STEP 03', title: 'Verify',
+                state: runResult ? (runResult.authenticated ? 'done' : 'failed') : 'idle',
+                lines: runResult ? [runResult.authenticated ? 'VERIFIED' : 'REJECTED', runResult.reason_code ?? ''] : ['—']
+              },
+              {
+                step: 'STEP 04', title: 'Authorize',
+                state: runResult?.session_token_prefix ? 'done' : runResult ? 'failed' : 'idle',
+                lines: [runResult?.session_token_prefix ? `session ${runResult.session_token_prefix}` : runResult ? 'No session issued' : '—']
+              }
+            ].map(item => {
+              const color = item.state === 'done' ? '#10B981' : item.state === 'failed' ? '#EF4444' : '#555';
+              return (
+                <div key={item.step} data-step={item.title} data-state={item.state}
+                  style={{ padding: '10px 12px', borderLeft: `2px solid ${item.state === 'idle' ? '#242424' : color}` }}>
+                  <div style={{ fontSize: '9px', letterSpacing: '0.1em', color, textTransform: 'uppercase' }}>{item.step}</div>
+                  <div style={{ fontSize: '12px', color: '#DDD', fontWeight: 500 }}>{item.title}</div>
+                  {item.lines.filter(Boolean).map(line => (
+                    <div key={line} className="font-mono" style={{ fontSize: '10px', color: item.state === 'idle' ? '#555' : '#AAA', marginTop: '2px', wordBreak: 'break-all' }}>
+                      {line}
+                    </div>
+                  ))}
+                </div>
+              );
+            })}
           </div>
 
           {/* Primary Action Button (Matches Homepage Style) */}
@@ -463,14 +525,27 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onBackToHome }) =>
               </button>
 
               <button
-                onClick={() => handleSendSensor(false, false)}
+                onClick={() => handleRunScenario('unauthorized_sensor', 'Unauthorized Sensor')}
                 disabled={isLoading}
                 className="btn-test-control"
               >
                 <Lock size={14} style={{ color: '#888', flexShrink: 0 }} />
                 <div>
                   <div style={{ color: '#E0E0E0' }}>Unauthorized Sensor</div>
-                  <div style={{ fontSize: '10px', color: '#666' }}>Tests HTTP 401 Gating</div>
+                  <div style={{ fontSize: '10px', color: '#666' }}>Tests ERR_MISSING_SESSION_TOKEN</div>
+                </div>
+              </button>
+
+              <button
+                onClick={() => handleRunScenario('expired_session', 'Expired Session')}
+                disabled={isLoading}
+                className="btn-test-control"
+                title="Simulated: the simulator moves its own fresh session's expiry into the past instead of waiting 300 s"
+              >
+                <Clock size={14} style={{ color: '#888', flexShrink: 0 }} />
+                <div>
+                  <div style={{ color: '#E0E0E0' }}>Expired Session</div>
+                  <div style={{ fontSize: '10px', color: '#666' }}>Tests ERR_SESSION_EXPIRED</div>
                 </div>
               </button>
 
@@ -521,7 +596,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onBackToHome }) =>
               </div>
 
               <button
-                onClick={() => handleSendSensor(true, false)}
+                onClick={handleSubmitReading}
                 disabled={isLoading || !simSessionPrefix}
                 className="btn-pill-secondary"
                 style={{ flex: 1, padding: '9px 16px', fontSize: '12px' }}
@@ -582,13 +657,33 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onBackToHome }) =>
               </div>
             </div>
 
-            <div style={{ marginBottom: '14px' }}>
-              <div style={{ fontSize: '10px', color: '#555', textTransform: 'uppercase', marginBottom: '4px' }}>
-                Approved Server Baseline (Reference)
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '10px' }}>
+              <div>
+                <div style={{ fontSize: '10px', color: '#555', textTransform: 'uppercase', marginBottom: '4px' }}>
+                  Submitted (last run)
+                </div>
+                <div className="code-inline" title={fwSubmitted ?? ''} style={{ color: fwMatch === 'MISMATCH' ? '#EF4444' : '#DDD', wordBreak: 'break-all' }}>
+                  {fwSubmitted ? shorten(fwSubmitted, 20) : 'No submission yet'}
+                </div>
               </div>
-              <div className="code-inline" style={{ color: '#10B981' }}>
-                {currentDevObj?.expected_firmware_hash || 'Loading...'}
+              <div>
+                <div style={{ fontSize: '10px', color: '#555', textTransform: 'uppercase', marginBottom: '4px' }}>
+                  Expected (server policy)
+                </div>
+                <div className="code-inline" title={fwExpected ?? ''} style={{ color: '#10B981', wordBreak: 'break-all' }}>
+                  {fwExpected ? shorten(fwExpected, 20) : 'Loading...'}
+                </div>
               </div>
+            </div>
+            <div style={{ marginBottom: '14px' }} data-firmware-check={fwMatch}>
+              {fwMatch === 'NONE' ? (
+                <span className="badge badge-inactive">No comparison yet</span>
+              ) : (
+                <span className={`badge ${fwMatch === 'MATCH' ? 'badge-verified' : 'badge-rejected'}`}>{fwMatch}</span>
+              )}
+              {lastRun && (
+                <span className={badgeClassFor(runResult?.is_simulated)} style={{ marginLeft: '6px' }}>{runSourceLabel}</span>
+              )}
             </div>
 
             {/* Hardware Limitation Notice */}
@@ -603,10 +698,12 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onBackToHome }) =>
         </div>
 
       </div>
+      )}
 
       {/* ================================================================= */}
       {/* LOWER SECTION: OPERATIONAL LOGS & AUDIT TELEMETRY                 */}
       {/* ================================================================= */}
+      {view === 'security' && (
       <div style={{ borderTop: '1px solid #1C1C1C', paddingTop: '32px' }}>
         
         {/* Header with Log Tab Switcher */}
@@ -753,6 +850,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onBackToHome }) =>
         )}
 
       </div>
+      )}
 
     </div>
   );

@@ -114,7 +114,7 @@ The Command Center will be available at `http://localhost:5173`.
 
 ## 5. Automated Tests
 
-The backend test suite (112 tests at the time of writing) runs against a temporary database, so it never touches `backend/secure_auth.db`:
+The backend test suite (119 tests at the time of writing) runs against a temporary database, so it never touches `backend/secure_auth.db`:
 
 ```bash
 cd backend
@@ -138,7 +138,7 @@ python -m pytest -v
 14. `test_14_unauthorized_device_registry_modification` — Modifying registry without `X-Admin-API-Key` rejected (HTTP 403).
 15. `test_15_security_events_telemetry_and_zero_trust` — Audit trail records and telemetry verified.
 
-Newer test files cover the audit fixes: `test_session_token_exposure.py`, `test_session_revocation_scope.py`, `test_simulator_endpoint_hardening.py`, `test_db_isolation.py`, `test_admin_key_policy.py`, `test_python_compat.py`, `test_input_bounds.py`, `test_error_leakage.py`, `test_hardware_labelling.py`.
+Newer test files cover the audit fixes: `test_session_token_exposure.py`, `test_session_revocation_scope.py`, `test_simulator_endpoint_hardening.py`, `test_db_isolation.py`, `test_admin_key_policy.py`, `test_python_compat.py`, `test_input_bounds.py`, `test_error_leakage.py`, `test_hardware_labelling.py`, `test_demo_scenarios.py`.
 
 ---
 

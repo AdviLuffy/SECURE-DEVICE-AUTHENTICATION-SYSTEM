@@ -179,6 +179,7 @@ export const App: React.FC = () => {
           />
         ) : (
           <CommandCenter
+            view={activeDockSection === 'security' ? 'security' : 'auth'}
             onBackToHome={() => navigateTo('landing', 'hero', 'home')}
           />
         )}
