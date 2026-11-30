@@ -137,11 +137,8 @@ class AuthenticationService:
                 severity="CRITICAL",
                 device_id=device_id,
                 reason_code=reason,
-                details={
-                    "device_id": device_id,
-                    "public_key_hex": device["public_key_hex"],
-                    "signature": evidence.signature
-                }
+                # No key material or submitted signature in the (dev-readable) event log.
+                details={"device_id": device_id}
             )
             audit_logger.log_authentication_attempt(
                 device_id=device_id,
@@ -172,10 +169,8 @@ class AuthenticationService:
                 severity="CRITICAL",
                 device_id=device_id,
                 reason_code=reason,
-                details={
-                    "submitted_firmware_hash": submitted_fw,
-                    "expected_firmware_hash": expected_fw
-                }
+                # Record what the device claimed, never the approved policy value.
+                details={"submitted_firmware_hash": submitted_fw}
             )
             audit_logger.log_authentication_attempt(
                 device_id=device_id,
@@ -190,7 +185,7 @@ class AuthenticationService:
                 device_id=device_id,
                 status="REJECTED",
                 reason_code=reason,
-                message=f"Firmware integrity verification failed. Expected measurement {expected_fw[:12]}..., received {submitted_fw[:12]}...",
+                message="Firmware integrity verification failed: measurement does not match the approved policy.",
                 firmware_verified=False
             )
 
