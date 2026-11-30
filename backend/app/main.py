@@ -9,7 +9,7 @@ from fastapi import FastAPI, Header, HTTPException, Query, Request, Response, st
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.config import settings
+from app.config import settings, validate_admin_api_key, admin_key_matches
 from app.crypto import (
     generate_key_pair,
     public_key_to_hex,
@@ -40,7 +40,8 @@ from contextlib import asynccontextmanager
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Ensure baseline demonstration device is registered on startup."""
+    """Refuse to start with a missing/weak/default admin key; then seed the demo device."""
+    validate_admin_api_key(settings.admin_api_key)
     seed_default_device(device_registry)
     yield
 
@@ -81,7 +82,7 @@ def _verify_telemetry_access(
     Returns (is_authorized: bool, device_id_scope: Optional[str]).
     """
     # 1. Admin API key check (constant-time)
-    if x_admin_api_key and secrets.compare_digest(x_admin_api_key, settings.admin_api_key):
+    if admin_key_matches(x_admin_api_key):
         return True, None
 
     # 2. Extract session token from custom header or Bearer header
@@ -155,7 +156,7 @@ def register_device(
     Protected endpoint: requires administrative authorization to prevent arbitrary client registrations.
     Uses constant-time comparison to prevent timing attacks.
     """
-    if not x_admin_api_key or not secrets.compare_digest(x_admin_api_key, settings.admin_api_key):
+    if not admin_key_matches(x_admin_api_key):
         audit_logger.log_security_event(
             event_type="REGISTRY_UNAUTHORIZED_ATTEMPT",
             severity="CRITICAL",
@@ -360,7 +361,7 @@ def get_sensor_readings(
 
     # If scoped by device session, only return that device's telemetry
     query_dev = device_id
-    if session_device_id and not (x_admin_api_key and secrets.compare_digest(x_admin_api_key, settings.admin_api_key)):
+    if session_device_id and not admin_key_matches(x_admin_api_key):
         query_dev = session_device_id
 
     readings = sensor_service.get_readings(limit=limit, device_id=query_dev)
@@ -377,7 +378,7 @@ def revoke_session(
     Revoke an active device session.
     Protected endpoint: requires valid administrative authorization or presentation of the valid session token.
     """
-    is_admin = bool(x_admin_api_key and secrets.compare_digest(x_admin_api_key, settings.admin_api_key))
+    is_admin = admin_key_matches(x_admin_api_key)
     token_presented = x_device_session_token or session_token
 
     if not is_admin:
@@ -505,9 +506,7 @@ def execute_simulator_scenario(
     environment without exposing them to frontend storage or client code.
     Access: a valid admin key, or (outside production) a loopback client only.
     """
-    is_admin = bool(x_admin_api_key and secrets.compare_digest(
-        x_admin_api_key.encode("utf-8"), settings.admin_api_key.encode("utf-8")
-    ))
+    is_admin = admin_key_matches(x_admin_api_key)
     if not is_admin:
         # Environment gate: in production, simulator is disabled unless admin key is provided
         if settings.app_env.lower() == "production":
