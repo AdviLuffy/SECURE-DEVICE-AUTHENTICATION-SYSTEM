@@ -8,7 +8,9 @@ Orchestrates the 5-step verification workflow:
 5. Session token issuance and audit event logging.
 """
 
+import time
 from typing import Optional, Dict, Any, Tuple
+from app.config import AUTH_TIMESTAMP_MAX_DRIFT_SECONDS
 from app.device_registry import device_registry
 from app.replay_protection import replay_manager
 from app.sensor_service import sensor_service
@@ -16,6 +18,11 @@ from app.audit_log import audit_logger
 from app import hardware
 from app.crypto import verify_signature
 from app.schemas import AuthenticationEvidence, VerificationResult
+
+
+def timestamp_within_window(timestamp: int, server_now: int) -> bool:
+    """True if |timestamp - server_now| <= AUTH_TIMESTAMP_MAX_DRIFT_SECONDS (both ends inclusive)."""
+    return abs(timestamp - server_now) <= AUTH_TIMESTAMP_MAX_DRIFT_SECONDS
 
 
 class AuthenticationService:
@@ -136,7 +143,8 @@ class AuthenticationService:
             firmware_measurement=evidence.firmware_measurement,
             protocol_version=evidence.protocol_version,
             timestamp=evidence.timestamp,
-            signature_hex=evidence.signature
+            signature_hex=evidence.signature,
+            measurement_alg=evidence.measurement_alg
         )
 
         if not sig_valid:
@@ -163,6 +171,38 @@ class AuthenticationService:
                 status="REJECTED",
                 reason_code=reason,
                 message="Cryptographic signature verification failed. Private key mismatch or tampered payload.",
+                firmware_verified=False,
+                **hw_labels
+            )
+
+        # Step 3b: Evidence freshness. Checked only after the signature is verified, so the
+        # timestamp being judged is the one the device actually signed. The nonce has
+        # already been consumed; a device whose clock is off must request a new challenge.
+        server_now = int(time.time())
+        if not timestamp_within_window(evidence.timestamp, server_now):
+            reason = "ERR_TIMESTAMP_OUT_OF_RANGE"
+            audit_logger.log_security_event(
+                event_type="VERIFY_FAILED_TIMESTAMP",
+                severity="WARNING",
+                device_id=device_id,
+                reason_code=reason,
+                details={"drift_seconds": evidence.timestamp - server_now,
+                         "max_drift_seconds": AUTH_TIMESTAMP_MAX_DRIFT_SECONDS}
+            )
+            audit_logger.log_authentication_attempt(
+                device_id=device_id,
+                outcome="REJECTED",
+                reason_code=reason,
+                firmware_measurement=evidence.firmware_measurement,
+                firmware_verified=False,
+                client_ip=client_ip
+            )
+            return VerificationResult(
+                authenticated=False,
+                device_id=device_id,
+                status="REJECTED",
+                reason_code=reason,
+                message=f"Evidence timestamp is outside the allowed +/-{AUTH_TIMESTAMP_MAX_DRIFT_SECONDS} s window of server time.",
                 firmware_verified=False,
                 **hw_labels
             )

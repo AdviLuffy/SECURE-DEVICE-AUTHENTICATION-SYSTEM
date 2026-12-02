@@ -21,7 +21,7 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.config import settings
-from app.crypto import sign_evidence, calculate_sha256, generate_key_pair, public_key_to_hex
+from app.crypto import sign_evidence, calculate_sha256, generate_key_pair, public_key_to_hex, PROTOCOL_VERSION
 from app.device_registry import get_demo_device_keys, APPROVED_DEMO_FIRMWARE_HASH
 from app.sensor_service import sensor_service
 from app.audit_log import AuditLogger, audit_logger
@@ -43,7 +43,7 @@ def authenticate_device(device_id: str = "SIM-DEV-ZED-001") -> str:
         device_id=device_id,
         nonce=nonce,
         firmware_measurement=APPROVED_DEMO_FIRMWARE_HASH,
-        protocol_version="1.0",
+        protocol_version=PROTOCOL_VERSION,
         timestamp=now
     )
 
@@ -51,7 +51,7 @@ def authenticate_device(device_id: str = "SIM-DEV-ZED-001") -> str:
         "device_id": device_id,
         "nonce": nonce,
         "firmware_measurement": APPROVED_DEMO_FIRMWARE_HASH,
-        "protocol_version": "1.0",
+        "protocol_version": "AUTH_V2", "measurement_alg": "SHA-384",
         "timestamp": now,
         "signature": sig
     })
@@ -165,7 +165,7 @@ def test_audit_04_concurrent_challenge_replay_attempts():
         device_id=device_id,
         nonce=nonce,
         firmware_measurement=APPROVED_DEMO_FIRMWARE_HASH,
-        protocol_version="1.0",
+        protocol_version=PROTOCOL_VERSION,
         timestamp=now
     )
 
@@ -173,7 +173,7 @@ def test_audit_04_concurrent_challenge_replay_attempts():
         "device_id": device_id,
         "nonce": nonce,
         "firmware_measurement": APPROVED_DEMO_FIRMWARE_HASH,
-        "protocol_version": "1.0",
+        "protocol_version": "AUTH_V2", "measurement_alg": "SHA-384",
         "timestamp": now,
         "signature": sig
     }

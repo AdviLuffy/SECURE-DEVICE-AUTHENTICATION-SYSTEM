@@ -15,7 +15,7 @@ The Secure Device Authentication System enforces a strict zero-trust boundary: *
    ┌─────────────────────────────────────────────────────────┐
    │                 Edge Device (Simulated)                 │
    │                                                         │
-   │  Private Key (Ed25519)     Firmware Measurement (SHA256) │
+   │  Private Key (Ed25519)    Firmware Measurement (SHA-384) │
    └────────────────────────────┬────────────────────────────┘
                                 │
         1. POST /api/authentication/challenge (device_id)
@@ -43,10 +43,11 @@ The Secure Device Authentication System enforces a strict zero-trust boundary: *
 ## 2. Cryptographic Protocol Specifications
 
 1. **Digital Signatures:** Ed25519 (RFC 8032) deterministic public-key cryptography. Raw 32-byte public keys registered with verifier. Keys are currently held in software: the simulated device's demo key is held by the server-side simulator.
-2. **Firmware Integrity Measurement:** SHA-256 (FIPS 180-4) measurement compared against server-mandated approved policy baseline (reported by the device; not a hardware-measured boot).
+2. **Firmware Integrity Measurement:** SHA-384 (FIPS 180-4) measurement, 96 lowercase hex characters with `measurement_alg: "SHA-384"`, compared against the server's approved policy value (reported by the device; not a hardware-measured boot).
 3. **Replay Protection:** 256-bit cryptographically secure pseudorandom nonces generated with `secrets.token_hex(32)`. Atomic check-and-consume transaction prevents race conditions and re-injection attacks.
-4. **Deterministic Canonical Serialization:** Canonical JSON format with alphabetically sorted keys and whitespace-stripped separators (`separators=(',', ':')`). Device and server sign and verify exactly the same bytes.
-5. **Session Authorization:** Ephemeral session tokens (`dauth_<token_urlsafe>`) issued upon successful attestation, strictly bound to the authenticated `device_id`. Submissions using a different device ID or expired session are rejected with HTTP 403 / 401.
+4. **Deterministic Canonical Serialization (AUTH_V2):** The signed message is canonical JSON with sorted keys, no whitespace, ASCII only, lowercase hex and an integer timestamp, so bare-metal C firmware can rebuild it with `snprintf`. The exact byte layout and a test vector are in [`docs/PROTOCOL.md`](docs/PROTOCOL.md). AUTH_V1 / SHA-256 evidence is rejected. Device and server sign and verify exactly the same bytes.
+5. **Evidence Freshness:** The signed evidence timestamp must be within ±30 s of server time (`ERR_TIMESTAMP_OUT_OF_RANGE`), checked after the signature is verified.
+6. **Session Authorization:** Ephemeral session tokens (`dauth_<token_urlsafe>`) issued upon successful attestation, strictly bound to the authenticated `device_id`. Submissions using a different device ID or expired session are rejected with HTTP 403 / 401.
 
 ---
 
@@ -114,7 +115,7 @@ The Command Center will be available at `http://localhost:5173`.
 
 ## 5. Automated Tests
 
-The backend test suite (119 tests at the time of writing) runs against a temporary database, so it never touches `backend/secure_auth.db`:
+The backend test suite (154 tests at the time of writing) runs against a temporary database, so it never touches `backend/secure_auth.db`:
 
 ```bash
 cd backend
@@ -138,7 +139,7 @@ python -m pytest -v
 14. `test_14_unauthorized_device_registry_modification` — Modifying registry without `X-Admin-API-Key` rejected (HTTP 403).
 15. `test_15_security_events_telemetry_and_zero_trust` — Audit trail records and telemetry verified.
 
-Newer test files cover the audit fixes: `test_session_token_exposure.py`, `test_session_revocation_scope.py`, `test_simulator_endpoint_hardening.py`, `test_db_isolation.py`, `test_admin_key_policy.py`, `test_python_compat.py`, `test_input_bounds.py`, `test_error_leakage.py`, `test_hardware_labelling.py`, `test_demo_scenarios.py`.
+Newer test files cover the audit fixes: `test_session_token_exposure.py`, `test_session_revocation_scope.py`, `test_simulator_endpoint_hardening.py`, `test_db_isolation.py`, `test_admin_key_policy.py`, `test_python_compat.py`, `test_input_bounds.py`, `test_error_leakage.py`, `test_hardware_labelling.py`, `test_demo_scenarios.py`, `test_protocol_v2.py` (including the `docs/PROTOCOL.md` test vector).
 
 ---
 

@@ -364,7 +364,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onBackToHome, view
               Authentication Workflow
             </h2>
             <p style={{ fontSize: '13px', color: '#888', marginTop: '4px', lineHeight: 1.5 }}>
-              The server generates a 256-bit single-use challenge, verifies the device's Ed25519 digital signature, and validates firmware integrity against approved policy.
+              The server generates a 256-bit single-use challenge, verifies the device's Ed25519 signature over the canonical AUTH_V2 message, requires the evidence timestamp to be within ±30 s, and checks the SHA-384 firmware measurement against approved policy.
             </p>
           </div>
 
@@ -386,7 +386,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onBackToHome, view
                 step: 'STEP 02', title: 'Evidence',
                 state: lastRun?.evidence ? 'done' : 'idle',
                 lines: lastRun?.evidence
-                  ? [`ts ${new Date(lastRun.evidence.timestamp * 1000).toLocaleTimeString()}`, `sig ${shorten(lastRun.evidence.signature)}`]
+                  ? [`${lastRun.evidence.protocol_version} · ${lastRun.evidence.measurement_alg}`, `ts ${new Date(lastRun.evidence.timestamp * 1000).toLocaleTimeString()}`, `sig ${shorten(lastRun.evidence.signature)}`]
                   : ['—']
               },
               {
@@ -653,7 +653,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onBackToHome, view
                 Firmware Integrity
               </h2>
               <div style={{ fontSize: '12px', color: '#777', marginTop: '2px' }}>
-                SHA-256 measurement verified against server policy
+                SHA-384 measurement checked against server policy (AUTH_V2)
               </div>
             </div>
 
@@ -673,6 +673,11 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onBackToHome, view
                 <div className="code-inline" title={fwExpected ?? ''} style={{ color: '#10B981', wordBreak: 'break-all' }}>
                   {fwExpected ? shorten(fwExpected, 20) : 'Loading...'}
                 </div>
+                {currentDevObj && currentDevObj.expected_measurement_alg !== 'SHA-384' && (
+                  <span className="badge badge-warning" style={{ marginTop: '4px' }}>
+                    {currentDevObj.expected_measurement_alg}: re-register to log in
+                  </span>
+                )}
               </div>
             </div>
             <div style={{ marginBottom: '14px' }} data-firmware-check={fwMatch}>
@@ -690,7 +695,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onBackToHome, view
             <div className="disclaimer-box" style={{ fontSize: '11px', padding: '12px 14px' }}>
               <AlertTriangle size={15} style={{ color: '#888', flexShrink: 0, marginTop: '1px' }} />
               <div>
-                <strong style={{ color: '#CCC' }}>Firmware measurement:</strong> In this prototype the device reports its own SHA-256 firmware measurement in software. <strong>Planned:</strong> measurement from the Caliptra-derived SHA-512/384 accelerator in the ZedBoard's FPGA fabric.
+                <strong style={{ color: '#CCC' }}>Firmware measurement:</strong> In this prototype the simulated device reports a SHA-384 firmware measurement computed in software. <strong>Planned:</strong> measurement from the Caliptra-derived SHA-512/384 accelerator in the ZedBoard's FPGA fabric.
               </div>
             </div>
           </div>

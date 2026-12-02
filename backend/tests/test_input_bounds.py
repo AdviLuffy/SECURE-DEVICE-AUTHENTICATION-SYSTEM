@@ -1,8 +1,8 @@
 """Input bounds on authentication evidence (audit item 6 / S6).
 
 Malformed or oversized fields are rejected with 422 before any database lookup or
-audit logging, so they can no longer bloat the security-event log. Every value that
-could previously verify (including uppercase-hex signatures) is still accepted.
+audit logging, so they can no longer bloat the security-event log. Every well-formed
+value is still accepted. Since AUTH_V2 (item 11) every hex value must be lowercase.
 """
 
 import json
@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.config import settings
-from app.crypto import sign_evidence
+from app.crypto import sign_evidence, PROTOCOL_VERSION, MEASUREMENT_ALG
 from app.device_registry import get_demo_device_keys, APPROVED_DEMO_FIRMWARE_HASH
 
 client = TestClient(app)
@@ -21,13 +21,14 @@ DEV = "SIM-DEV-ZED-001"
 VERIFY = "/api/authentication/verify"
 
 
-def _signed_evidence(protocol_version="1.0"):
+def _signed_evidence(protocol_version=PROTOCOL_VERSION):
     nonce = client.post("/api/authentication/challenge", json={"device_id": DEV}).json()["nonce"]
     ts = int(time.time())
     priv, _ = get_demo_device_keys()
     sig = sign_evidence(priv, DEV, nonce, APPROVED_DEMO_FIRMWARE_HASH, protocol_version, ts)
     return {"device_id": DEV, "nonce": nonce, "firmware_measurement": APPROVED_DEMO_FIRMWARE_HASH,
-            "protocol_version": protocol_version, "timestamp": ts, "signature": sig}
+            "measurement_alg": MEASUREMENT_ALG, "protocol_version": protocol_version,
+            "timestamp": ts, "signature": sig}
 
 
 MALFORMED = {
@@ -39,7 +40,8 @@ MALFORMED = {
     "signature_long": ("signature", "a" * 129),
     "signature_non_hex": ("signature", "z" * 128),
     "signature_huge": ("signature", "a" * 100_000),
-    "firmware_non_hex": ("firmware_measurement", "z" * 64),
+    "firmware_non_hex": ("firmware_measurement", "z" * 96),
+    "firmware_sha256_length": ("firmware_measurement", "a" * 64),
     "protocol_version_long": ("protocol_version", "1" * 17),
     "protocol_version_huge": ("protocol_version", "x" * 100_000),
     "protocol_version_empty": ("protocol_version", ""),
@@ -70,19 +72,15 @@ def test_item6_valid_evidence_still_accepted():
     assert resp.status_code == 200 and resp.json()["authenticated"] is True
 
 
-def test_item6_uppercase_hex_signature_still_accepted():
+def test_item6_uppercase_hex_signature_rejected_since_auth_v2():
+    # Item 11 decision: one rule for the C firmware - every hex value is lowercase.
     evidence = _signed_evidence()
     evidence["signature"] = evidence["signature"].upper()
-    resp = client.post(VERIFY, json=evidence)
-    assert resp.status_code == 200 and resp.json()["authenticated"] is True
+    assert client.post(VERIFY, json=evidence).status_code == 422
 
 
-def test_item6_uppercase_firmware_hash_still_accepted():
-    nonce = client.post("/api/authentication/challenge", json={"device_id": DEV}).json()["nonce"]
-    ts = int(time.time())
-    priv, _ = get_demo_device_keys()
-    fw_upper = APPROVED_DEMO_FIRMWARE_HASH.upper()
-    sig = sign_evidence(priv, DEV, nonce, fw_upper, "1.0", ts)  # canonical form lowercases it
-    resp = client.post(VERIFY, json={"device_id": DEV, "nonce": nonce, "firmware_measurement": fw_upper,
-                                     "protocol_version": "1.0", "timestamp": ts, "signature": sig})
-    assert resp.status_code == 200 and resp.json()["authenticated"] is True
+def test_item6_uppercase_firmware_hash_rejected_since_auth_v2():
+    # AUTH_V2 signs the measurement exactly as sent, so it must already be lowercase.
+    evidence = _signed_evidence()
+    evidence["firmware_measurement"] = APPROVED_DEMO_FIRMWARE_HASH.upper()
+    assert client.post(VERIFY, json=evidence).status_code == 422

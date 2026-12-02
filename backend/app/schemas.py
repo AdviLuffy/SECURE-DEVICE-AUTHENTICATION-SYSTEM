@@ -1,8 +1,8 @@
 """Pydantic request and response schemas for Secure Device Authentication System."""
 
 import re
-from typing import Optional, Dict, Any, List
-from pydantic import BaseModel, Field, field_validator
+from typing import Optional, Dict, Any, List, Literal
+from pydantic import BaseModel, Field, StrictInt, field_validator
 
 from app.hardware import HardwareType
 
@@ -20,7 +20,8 @@ class DeviceRegisterRequest(BaseModel):
     device_id: str = Field(..., min_length=3, max_length=64, description="Unique device identifier")
     name: str = Field(..., min_length=1, max_length=128, description="Friendly device label")
     public_key_hex: str = Field(..., min_length=64, max_length=64, description="Ed25519 public key (64 hex characters)")
-    expected_firmware_hash: str = Field(..., min_length=64, max_length=64, description="Approved SHA-256 firmware measurement")
+    expected_firmware_hash: str = Field(..., min_length=96, max_length=96,
+                                        description="Approved SHA-384 firmware measurement (96 hex chars)")
     hardware_type: HardwareType = Field(
         default=HardwareType.SIMULATED,
         description="SIMULATED (server-side simulator, demo key) or ZEDBOARD_PROTOTYPE "
@@ -49,6 +50,8 @@ class DeviceResponse(BaseModel):
     hardware_type: str
     hardware_label: str
     hardware_description: str
+    # "SHA-384", or "SHA-256 (legacy)" for a record that predates AUTH_V2 and cannot log in.
+    expected_measurement_alg: str
     status: str
     created_at: str
     last_authenticated_at: Optional[str] = None
@@ -74,19 +77,18 @@ class ChallengeResponse(BaseModel):
 
 
 class AuthenticationEvidence(BaseModel):
-    # Bounds only reject input that could never verify; they do not change the
-    # signed message format. Nonces are issued by the server as 32 random bytes
-    # in lowercase hex; Ed25519 signatures are 64 bytes (128 hex, any case).
+    """AUTH_V2 evidence (see docs/PROTOCOL.md). Every hex value is lowercase; the
+    timestamp must be a JSON integer. AUTH_V1 / SHA-256 evidence is rejected (422)."""
     device_id: str = Field(..., min_length=3, max_length=64)
     nonce: str = Field(..., min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$",
                        description="Server-issued challenge nonce (32 bytes, lowercase hex)")
-    firmware_measurement: str = Field(..., min_length=64, max_length=64, pattern=r"^[0-9a-fA-F]{64}$",
-                                      description="SHA-256 measurement of firmware (hex)")
-    protocol_version: str = Field(default="1.0", min_length=1, max_length=16,
-                                  description="Protocol version (e.g. 1.0)")
-    timestamp: int = Field(..., description="Unix timestamp of evidence generation")
-    signature: str = Field(..., min_length=128, max_length=128, pattern=r"^[0-9a-fA-F]{128}$",
-                           description="Ed25519 signature over canonical evidence (64 bytes, hex)")
+    firmware_measurement: str = Field(..., min_length=96, max_length=96, pattern=r"^[0-9a-f]{96}$",
+                                      description="SHA-384 firmware measurement (96 lowercase hex)")
+    measurement_alg: Literal["SHA-384"] = Field(..., description='Must be "SHA-384"')
+    protocol_version: Literal["AUTH_V2"] = Field(..., description='Must be "AUTH_V2"')
+    timestamp: StrictInt = Field(..., description="Unix time (seconds) of evidence generation; within +/-30 s of server time")
+    signature: str = Field(..., min_length=128, max_length=128, pattern=r"^[0-9a-f]{128}$",
+                           description="Ed25519 signature over the canonical AUTH_V2 message (64 bytes, lowercase hex)")
 
     @field_validator("device_id")
     @classmethod

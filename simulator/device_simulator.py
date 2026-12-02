@@ -21,7 +21,9 @@ from app.crypto import (
     generate_key_pair,
     public_key_to_hex,
     sign_evidence,
-    calculate_sha256
+    calculate_sha384,
+    PROTOCOL_VERSION,
+    MEASUREMENT_ALG
 )
 from app.device_registry import (
     get_demo_device_keys,
@@ -48,7 +50,7 @@ class DeviceSimulator:
 
         self.public_key_hex = public_key_to_hex(self.public_key)
         self.firmware_image = APPROVED_DEMO_FIRMWARE
-        self.firmware_measurement = calculate_sha256(self.firmware_image)
+        self.firmware_measurement = calculate_sha384(self.firmware_image)
         self.active_session_token: str | None = None
 
     def request_challenge(self) -> dict:
@@ -65,16 +67,16 @@ class DeviceSimulator:
         tamper_firmware: bool = False,
         custom_firmware_hash: str | None = None
     ) -> dict:
-        """Step C: Produce canonical evidence signed with private key."""
+        """Step C: Produce AUTH_V2 evidence signed with the private key (docs/PROTOCOL.md)."""
         now = int(time.time())
-        protocol_version = "1.0"
+        protocol_version = PROTOCOL_VERSION
         
         fw_hash = self.firmware_measurement
         if custom_firmware_hash:
             fw_hash = custom_firmware_hash
         elif tamper_firmware:
             # Modified/tampered firmware hash
-            fw_hash = calculate_sha256("MALICIOUS-TAMPERED-FIRMWARE-IMAGE")
+            fw_hash = calculate_sha384("MALICIOUS-TAMPERED-FIRMWARE-IMAGE")
 
         signature_hex = sign_evidence(
             private_key=self.private_key,
@@ -96,6 +98,7 @@ class DeviceSimulator:
             "device_id": self.device_id,
             "nonce": nonce,
             "firmware_measurement": fw_hash,
+            "measurement_alg": MEASUREMENT_ALG,
             "protocol_version": protocol_version,
             "timestamp": now,
             "signature": signature_hex

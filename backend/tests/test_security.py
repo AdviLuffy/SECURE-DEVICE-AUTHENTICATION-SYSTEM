@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 from app.main import app
 from app.config import settings
-from app.crypto import generate_key_pair, public_key_to_hex, calculate_sha256
+from app.crypto import generate_key_pair, public_key_to_hex, calculate_sha384
 
 client = TestClient(app)
 
@@ -26,7 +26,7 @@ def test_13_malformed_requests_and_invalid_field_types():
         "device_id": "SIM-DEV-ZED-001",
         "nonce": "short",  # Nonce must be at least 32 chars
         "firmware_measurement": "not-a-valid-sha256",  # Must be 64 chars
-        "protocol_version": "1.0",
+        "protocol_version": "AUTH_V2", "measurement_alg": "SHA-384",
         "timestamp": "not-an-integer",
         "signature": "sig"
     })
@@ -51,7 +51,7 @@ def test_13_malformed_requests_and_invalid_field_types():
             "device_id": "TEST-DEVICE-01",
             "name": "Test Device",
             "public_key_hex": "not-valid-hex-non-hex-characters-here-padding-to-64-bytes-length-x",
-            "expected_firmware_hash": "a" * 64
+            "expected_firmware_hash": "a" * 96
         }
     )
     assert resp.status_code == 422
@@ -61,7 +61,7 @@ def test_14_unauthorized_device_registry_modification():
     """Test 14: Attempts to register or modify trusted devices without valid admin credentials fail."""
     _, public_key = generate_key_pair()
     pub_hex = public_key_to_hex(public_key)
-    fw_hash = calculate_sha256("TEST-FW")
+    fw_hash = calculate_sha384("TEST-FW")
 
     new_device_payload = {
         "device_id": "UNAUTHORIZED-DEV-001",

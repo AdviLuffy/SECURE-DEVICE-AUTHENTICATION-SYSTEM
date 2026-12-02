@@ -7,6 +7,8 @@ export interface Device {
   /** Display label derived by the backend from hardware_type (e.g. "Simulated"). */
   hardware_label: string;
   hardware_description: string;
+  /** "SHA-384", or "SHA-256 (legacy)" for a record that predates AUTH_V2 and cannot log in. */
+  expected_measurement_alg: string;
   status: string;
   created_at: string;
   last_authenticated_at: string | null;
@@ -26,7 +28,8 @@ export interface AuthenticationEvidence {
   device_id: string;
   nonce: string;
   firmware_measurement: string;
-  protocol_version: string;
+  protocol_version: 'AUTH_V2' | string;
+  measurement_alg: 'SHA-384' | string;
   timestamp: number;
   signature: string;
 }

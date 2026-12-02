@@ -11,7 +11,7 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 from app.main import app
-from app.crypto import sign_evidence
+from app.crypto import sign_evidence, PROTOCOL_VERSION
 from app.device_registry import get_demo_device_keys, APPROVED_DEMO_FIRMWARE_HASH
 from app.sensor_service import sensor_service
 
@@ -32,7 +32,7 @@ def authenticate_demo_device() -> str:
         device_id=device_id,
         nonce=nonce,
         firmware_measurement=APPROVED_DEMO_FIRMWARE_HASH,
-        protocol_version="1.0",
+        protocol_version=PROTOCOL_VERSION,
         timestamp=now
     )
 
@@ -40,7 +40,7 @@ def authenticate_demo_device() -> str:
         "device_id": device_id,
         "nonce": nonce,
         "firmware_measurement": APPROVED_DEMO_FIRMWARE_HASH,
-        "protocol_version": "1.0",
+        "protocol_version": "AUTH_V2", "measurement_alg": "SHA-384",
         "timestamp": now,
         "signature": sig
     })

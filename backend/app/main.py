@@ -16,7 +16,10 @@ from app.crypto import (
     public_key_to_hex,
     private_key_to_hex,
     sign_evidence,
-    calculate_sha256
+    calculate_sha256,
+    calculate_sha384,
+    PROTOCOL_VERSION,
+    MEASUREMENT_ALG
 )
 from app.schemas import (
     DeviceRegisterRequest,
@@ -31,7 +34,14 @@ from app.schemas import (
     AuthenticationHistoryResponse,
     HealthResponse
 )
-from app.device_registry import device_registry, seed_default_device, APPROVED_DEMO_FIRMWARE_HASH
+from app.device_registry import (
+    device_registry,
+    seed_default_device,
+    migrate_demo_device_to_sha384,
+    measurement_alg_of,
+    APPROVED_DEMO_FIRMWARE_HASH,
+    DEMO_DEVICE_ID,
+)
 from app.replay_protection import replay_manager
 from app.authentication_service import auth_service
 from app.sensor_service import sensor_service
@@ -44,6 +54,16 @@ async def lifespan(app: FastAPI):
     """Refuse to start with a missing/weak/default admin key; then seed the demo device."""
     validate_admin_api_key(settings.admin_api_key)
     seed_default_device(device_registry)
+    # AUTH_V2 one-time migration of the demo device's policy hash (SHA-256 -> SHA-384).
+    if migrate_demo_device_to_sha384(device_registry):
+        audit_logger.log_security_event(
+            event_type="REGISTRY_MODIFIED",
+            severity="INFO",
+            device_id=DEMO_DEVICE_ID,
+            reason_code="MEASUREMENT_ALG_MIGRATED",
+            details={"from": "SHA-256", "to": "SHA-384",
+                     "note": "Demo device policy hash re-computed for AUTH_V2 (same demo firmware string)."}
+        )
     yield
 
 app = FastAPI(
@@ -144,6 +164,7 @@ def _device_response(d: dict) -> DeviceResponse:
         hardware_type=hw_type,
         hardware_label=hardware.label(hw_type),
         hardware_description=hardware.description(hw_type),
+        expected_measurement_alg=measurement_alg_of(d["expected_firmware_hash"]),
         status=d["status"],
         created_at=d["created_at"],
         last_authenticated_at=d.get("last_authenticated_at"),
@@ -530,7 +551,7 @@ def execute_simulator_scenario(
             )
 
     from app.device_registry import get_demo_device_keys, APPROVED_DEMO_FIRMWARE_HASH
-    from app.crypto import sign_evidence, calculate_sha256
+    from app.crypto import sign_evidence
     
     device_id = "SIM-DEV-ZED-001"
     private_key, _ = get_demo_device_keys()
@@ -540,11 +561,11 @@ def execute_simulator_scenario(
         challenge = replay_manager.create_challenge(device_id)
         nonce = challenge["nonce"]
         now = int(time.time())
-        protocol_version = "1.0"
+        protocol_version = PROTOCOL_VERSION
         
         fw_hash = APPROVED_DEMO_FIRMWARE_HASH
         if scenario == "tamper_firmware":
-            fw_hash = calculate_sha256("TAMPERED-FIRMWARE-PAYLOAD-UNAPPROVED")
+            fw_hash = calculate_sha384("TAMPERED-FIRMWARE-PAYLOAD-UNAPPROVED")
             
         # Device signs evidence with its private key
         sig = sign_evidence(
@@ -565,6 +586,7 @@ def execute_simulator_scenario(
             nonce=nonce,
             firmware_measurement=fw_hash,
             protocol_version=protocol_version,
+            measurement_alg=MEASUREMENT_ALG,
             timestamp=now,
             signature=sig
         )
@@ -591,14 +613,15 @@ def execute_simulator_scenario(
             device_id=device_id,
             nonce=nonce,
             firmware_measurement=APPROVED_DEMO_FIRMWARE_HASH,
-            protocol_version="1.0",
+            protocol_version=PROTOCOL_VERSION,
             timestamp=now
         )
         evidence = AuthenticationEvidence(
             device_id=device_id,
             nonce=nonce,
             firmware_measurement=APPROVED_DEMO_FIRMWARE_HASH,
-            protocol_version="1.0",
+            protocol_version=PROTOCOL_VERSION,
+            measurement_alg=MEASUREMENT_ALG,
             timestamp=now,
             signature=sig
         )
@@ -646,14 +669,15 @@ def execute_simulator_scenario(
             device_id=device_id,
             nonce=nonce,
             firmware_measurement=APPROVED_DEMO_FIRMWARE_HASH,
-            protocol_version="1.0",
+            protocol_version=PROTOCOL_VERSION,
             timestamp=now
         )
         evidence = AuthenticationEvidence(
             device_id=device_id,
             nonce=nonce,
             firmware_measurement=APPROVED_DEMO_FIRMWARE_HASH,
-            protocol_version="1.0",
+            protocol_version=PROTOCOL_VERSION,
+            measurement_alg=MEASUREMENT_ALG,
             timestamp=now,
             signature=sig
         )
@@ -703,14 +727,15 @@ def execute_simulator_scenario(
             device_id=device_id,
             nonce=nonce,
             firmware_measurement=APPROVED_DEMO_FIRMWARE_HASH,
-            protocol_version="1.0",
+            protocol_version=PROTOCOL_VERSION,
             timestamp=now
         )
         evidence = AuthenticationEvidence(
             device_id=device_id,
             nonce=nonce,
             firmware_measurement=APPROVED_DEMO_FIRMWARE_HASH,
-            protocol_version="1.0",
+            protocol_version=PROTOCOL_VERSION,
+            measurement_alg=MEASUREMENT_ALG,
             timestamp=now,
             signature=sig
         )
@@ -739,14 +764,15 @@ def execute_simulator_scenario(
             device_id=device_id,
             nonce=nonce,
             firmware_measurement=APPROVED_DEMO_FIRMWARE_HASH,
-            protocol_version="1.0",
+            protocol_version=PROTOCOL_VERSION,
             timestamp=now
         )
         evidence = AuthenticationEvidence(
             device_id=device_id,
             nonce=nonce,
             firmware_measurement=APPROVED_DEMO_FIRMWARE_HASH,
-            protocol_version="1.0",
+            protocol_version=PROTOCOL_VERSION,
+            measurement_alg=MEASUREMENT_ALG,
             timestamp=now,
             signature=sig
         )
@@ -803,5 +829,7 @@ def get_simulator_info():
             "hash accelerator in the FPGA fabric; Ed25519 key held in software."
         ),
         "baseline_device_id": "SIM-DEV-ZED-001",
-        "approved_firmware_hash": APPROVED_DEMO_FIRMWARE_HASH
+        "approved_firmware_hash": APPROVED_DEMO_FIRMWARE_HASH,
+        "protocol_version": PROTOCOL_VERSION,
+        "measurement_alg": MEASUREMENT_ALG
     }

@@ -58,7 +58,7 @@ def test_item8_default_key_never_authenticates(monkeypatch):
         "/api/devices/register",
         headers={"X-Admin-API-Key": OLD_DEFAULT},
         json={"device_id": "EVIL-DEV-1", "name": "x", "public_key_hex": "0" * 64,
-              "expected_firmware_hash": "0" * 64},
+              "expected_firmware_hash": "0" * 96},
     )
     assert resp.status_code == 403
 
@@ -69,7 +69,7 @@ def test_item8_non_ascii_admin_header_does_not_crash():
         "/api/devices/register",
         headers={"X-Admin-API-Key": "kéy".encode("utf-8")},  # raw non-ASCII bytes
         json={"device_id": "EVIL-DEV-2", "name": "x", "public_key_hex": "0" * 64,
-              "expected_firmware_hash": "0" * 64},
+              "expected_firmware_hash": "0" * 96},
     )
     assert resp.status_code == 403
 

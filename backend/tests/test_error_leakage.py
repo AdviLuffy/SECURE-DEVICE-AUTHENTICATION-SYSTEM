@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.config import settings
-from app.crypto import sign_evidence, calculate_sha256
+from app.crypto import sign_evidence, calculate_sha384
 from app.device_registry import device_registry, get_demo_device_keys, APPROVED_DEMO_FIRMWARE_HASH
 
 client = TestClient(app)
@@ -34,11 +34,11 @@ def _latest(event_type):
 
 def test_item7_firmware_mismatch_does_not_reveal_policy_hash():
     nonce, ts = _challenge(), int(time.time())
-    bad_fw = calculate_sha256("TAMPERED-FIRMWARE-FOR-LEAK-TEST")
-    sig = sign_evidence(get_demo_device_keys()[0], DEV, nonce, bad_fw, "1.0", ts)
+    bad_fw = calculate_sha384("TAMPERED-FIRMWARE-FOR-LEAK-TEST")
+    sig = sign_evidence(get_demo_device_keys()[0], DEV, nonce, bad_fw, "AUTH_V2", ts)
     resp = client.post("/api/authentication/verify", json={
         "device_id": DEV, "nonce": nonce, "firmware_measurement": bad_fw,
-        "protocol_version": "1.0", "timestamp": ts, "signature": sig})
+        "protocol_version": "AUTH_V2", "measurement_alg": "SHA-384", "timestamp": ts, "signature": sig})
     assert resp.status_code == 401
     assert resp.json()["reason_code"] == "ERR_FIRMWARE_MISMATCH"
     expected = APPROVED_DEMO_FIRMWARE_HASH
@@ -51,11 +51,11 @@ def test_item7_firmware_mismatch_does_not_reveal_policy_hash():
 
 def test_item7_signature_failure_event_has_no_key_or_signature():
     nonce, ts = _challenge(), int(time.time())
-    sig = sign_evidence(get_demo_device_keys()[0], DEV, nonce, APPROVED_DEMO_FIRMWARE_HASH, "1.0", ts)
+    sig = sign_evidence(get_demo_device_keys()[0], DEV, nonce, APPROVED_DEMO_FIRMWARE_HASH, "AUTH_V2", ts)
     forged = ("00" if sig[:2] != "00" else "ff") + sig[2:]
     resp = client.post("/api/authentication/verify", json={
         "device_id": DEV, "nonce": nonce, "firmware_measurement": APPROVED_DEMO_FIRMWARE_HASH,
-        "protocol_version": "1.0", "timestamp": ts, "signature": forged})
+        "protocol_version": "AUTH_V2", "measurement_alg": "SHA-384", "timestamp": ts, "signature": forged})
     assert resp.status_code == 401
     assert resp.json()["reason_code"] == "ERR_INVALID_SIGNATURE"
 

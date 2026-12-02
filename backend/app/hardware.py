@@ -21,7 +21,7 @@ _PROFILES: Dict[str, Dict[str, object]] = {
         "description": "Server-side simulator signs with a demo Ed25519 key.",
         "notice": (
             "Simulated device: the server-side simulator signs with a demo Ed25519 key; "
-            "the firmware measurement is the SHA-256 of a fixed demo string."
+            "the firmware measurement is the SHA-384 of a fixed demo string."
         ),
     },
     HardwareType.ZEDBOARD_PROTOTYPE.value: {

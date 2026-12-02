@@ -11,6 +11,10 @@ from dotenv import load_dotenv
 env_path = Path(__file__).parent.parent / ".env"
 load_dotenv(dotenv_path=env_path)
 
+# Protocol constant (not configurable): AUTH_V2 evidence timestamps must be within
+# this many seconds of server time, in either direction.
+AUTH_TIMESTAMP_MAX_DRIFT_SECONDS = 30
+
 # Admin key policy. These are public values (former hard-coded defaults and common
 # placeholders), listed only so they can be rejected; they are not credentials.
 MIN_ADMIN_API_KEY_LENGTH = 32

@@ -276,7 +276,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               03 — Validate
             </h3>
             <p style={{ fontSize: '13px', color: '#888', lineHeight: 1.55 }}>
-              The server checks challenge freshness, single-use nonce consumption, and the approved SHA-256 firmware measurement policy.
+              The server checks challenge freshness, single-use nonce consumption, a ±30 s evidence timestamp window, and the approved SHA-384 firmware measurement policy.
             </p>
           </div>
 
@@ -354,7 +354,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <div style={{ fontSize: '11px', color: '#686868', marginBottom: '4px' }}>EDGE DEVICE (SIMULATED)</div>
               <div style={{ fontSize: '14px', color: '#F5F5F5', fontWeight: 600, marginBottom: '6px' }}>Private Key & Measurement</div>
               <div style={{ fontSize: '12px', color: '#888' }}>
-                Simulated: Ed25519 demo key held by the server-side simulator; reports the SHA-256 of a fixed demo firmware string.
+                Simulated: Ed25519 demo key held by the server-side simulator; reports the SHA-384 of a fixed demo firmware string.
               </div>
             </div>
 

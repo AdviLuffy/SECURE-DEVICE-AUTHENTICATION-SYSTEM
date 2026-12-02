@@ -33,10 +33,10 @@ def _register(device_id, hardware_type, public_key_hex="0" * 64):
 def _authenticate(device_id, private_key):
     nonce = client.post("/api/authentication/challenge", json={"device_id": device_id}).json()["nonce"]
     ts = int(time.time())
-    sig = sign_evidence(private_key, device_id, nonce, APPROVED_DEMO_FIRMWARE_HASH, "1.0", ts)
+    sig = sign_evidence(private_key, device_id, nonce, APPROVED_DEMO_FIRMWARE_HASH, "AUTH_V2", ts)
     return client.post("/api/authentication/verify", json={
         "device_id": device_id, "nonce": nonce, "firmware_measurement": APPROVED_DEMO_FIRMWARE_HASH,
-        "protocol_version": "1.0", "timestamp": ts, "signature": sig})
+        "protocol_version": "AUTH_V2", "measurement_alg": "SHA-384", "timestamp": ts, "signature": sig})
 
 
 @pytest.mark.parametrize("bad_type", ["HARDWARE_CALIPTRA", "REAL", "simulated", ""])
@@ -83,8 +83,8 @@ def test_item9_simulated_device_readings_and_results_say_simulated():
 
 def test_item9_unknown_device_has_no_hardware_claim():
     body = client.post("/api/authentication/verify", json={
-        "device_id": "NO-SUCH-DEVICE-9", "nonce": "a" * 64, "firmware_measurement": "b" * 64,
-        "protocol_version": "1.0", "timestamp": 0, "signature": "c" * 128}).json()
+        "device_id": "NO-SUCH-DEVICE-9", "nonce": "a" * 64, "firmware_measurement": "b" * 96,
+        "protocol_version": "AUTH_V2", "measurement_alg": "SHA-384", "timestamp": 0, "signature": "c" * 128}).json()
     assert body["reason_code"] == "ERR_UNKNOWN_DEVICE"
     assert body["is_simulated"] is None and body["hardware_notice"] is None
 
