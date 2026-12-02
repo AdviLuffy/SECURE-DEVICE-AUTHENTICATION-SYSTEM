@@ -41,6 +41,8 @@ export interface VerificationResult {
   reason_code?: string;
   message: string;
   session_token?: string | null;
+  /** Public SENSOR_V2 binding id (not a secret). */
+  session_id?: string | null;
   /** Non-secret prefix; the simulator endpoint returns this instead of the token. */
   session_token_prefix?: string | null;
   session_expires_at?: number;
@@ -59,6 +61,10 @@ export interface SensorReading {
   authenticated_session_id: string;
   is_simulated: boolean;
   integrity_verified: boolean;
+  /** SENSOR_V2 fields (null for readings stored before item 12). */
+  temperature_centi_c: number | null;
+  seq: number | null;
+  session_id: string | null;
 }
 
 export interface SecurityEvent {

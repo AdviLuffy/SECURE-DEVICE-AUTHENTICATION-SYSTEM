@@ -18,6 +18,7 @@ from app.main import app
 from app.config import settings
 from app.crypto import generate_key_pair, public_key_to_hex, sign_evidence
 from app.device_registry import device_registry, APPROVED_DEMO_FIRMWARE_HASH
+from telemetry_helpers import signed_reading, post_reading
 
 client = TestClient(app)
 ADMIN = {"X-Admin-API-Key": settings.admin_api_key}
@@ -64,9 +65,9 @@ def test_item9_zedboard_prototype_is_labelled_end_to_end():
     assert auth["hardware_notice"].startswith("ZedBoard prototype")
     assert "Simulated" not in auth["hardware_notice"]
 
-    reading = client.post("/api/sensor/readings", json={"device_id": "ZED-PROTO-TEST-1",
-                                                        "temperature_celsius": 21.5},
-                          headers={"X-Device-Session-Token": auth["session_token"]}).json()
+    reading = post_reading(client, auth["session_token"],
+                           signed_reading(auth["session_id"], 1, 2150, device_id="ZED-PROTO-TEST-1",
+                                          private_key=priv)).json()
     assert reading["is_simulated"] is False
     listed = client.get("/api/sensor/readings", params={"device_id": "ZED-PROTO-TEST-1"}).json()
     assert listed and all(r["is_simulated"] is False for r in listed)

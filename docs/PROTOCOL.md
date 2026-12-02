@@ -1,14 +1,13 @@
-# Authentication Protocol AUTH_V2
+# Device Protocols: AUTH_V2 (authentication) and SENSOR_V2 (telemetry)
 
-This is the device-authentication protocol of the prototype secure device
-authentication system for a Zynq-7000 ZedBoard. It is written so that bare-metal C
-firmware on the ARM Cortex-A9 (Ed25519, e.g. Monocypher) can reproduce the signed
-message **byte for byte** with `snprintf`.
+These are the device protocols of the prototype secure device authentication system
+for a Zynq-7000 ZedBoard. They are written so that bare-metal C firmware on the ARM
+Cortex-A9 (Ed25519, e.g. Monocypher) can reproduce every signed message **byte for
+byte** with `snprintf`.
 
-Status: the server and the server-side simulator implement AUTH_V2. The ZedBoard
-firmware is **in progress**; keys are currently held in software. Sensor readings
-are accepted only with a valid session token; they are **not yet signed** (planned
-as a separate protocol item).
+Status: the server and the server-side simulator implement AUTH_V2 (sections 1–5)
+and SENSOR_V2 (section 6). The ZedBoard firmware is **in progress**; keys are
+currently held in software.
 
 ## 1. Flow
 
@@ -28,7 +27,10 @@ as a separate protocol item).
       (`ERR_TIMESTAMP_OUT_OF_RANGE`)
    5. `firmware_measurement` equals the device's approved SHA-384 value
       (`ERR_FIRMWARE_MISMATCH`)
-4. On success the server returns a session token, valid for **300 s**.
+4. On success the server returns a `session_token` (secret bearer token, valid for
+   **300 s**) and a `session_id` (public: 16 random bytes as **32 lowercase hex**,
+   not derived from the token). Readings are bound to the `session_id` (section 6);
+   the token is only ever sent in the `X-Device-Session-Token` header.
 
 Because the nonce is consumed in step 2, any rejection after it (bad signature,
 timestamp, firmware) means the device must request a new challenge.
@@ -152,3 +154,124 @@ backend startup (only if its stored hash is still the old demo SHA-256 value). A
 other device registered with a SHA-256 hash is left unchanged, shown as
 "SHA-256 (legacy)", and cannot log in until an admin re-registers it with a SHA-384
 value.
+
+## 6. Telemetry SENSOR_V2 (signed temperature readings)
+
+After AUTH_V2 succeeds, the device sends each temperature reading with
+`POST /api/sensor/readings`:
+
+- header `X-Device-Session-Token: <session_token>` (the token is never signed or logged)
+- body: the reading fields below plus an Ed25519 `signature` over the canonical message
+
+### 6.1 Canonical signed message (exact bytes)
+
+```
+{"device_id":"<device_id>","protocol_version":"SENSOR_V2","seq":<seq>,"session_id":"<session_id>","temperature_centi_c":<temperature_centi_c>,"timestamp":<timestamp>}
+```
+
+| # | Key (in this order) | Value in the message | Constraint |
+|---|---|---|---|
+| 1 | `device_id` | JSON string | 3–64 chars of `[A-Za-z0-9_-]`; must be the device the session belongs to |
+| 2 | `protocol_version` | JSON string | literally `SENSOR_V2` |
+| 3 | `seq` | bare JSON integer | 1 … 4294967295 (unsigned 32-bit); strictly increasing per session, gaps allowed |
+| 4 | `session_id` | JSON string | the 32 lowercase hex chars returned by `/api/authentication/verify` |
+| 5 | `temperature_centi_c` | bare JSON integer | hundredths of a degree Celsius, −5000 … 15000 (−50.00 … 150.00 °C); e.g. `2508` = 25.08 °C, `-512` = −5.12 °C |
+| 6 | `timestamp` | bare JSON integer | Unix time in seconds; within ±30 s of server time |
+
+Same rules as section 2: sorted keys, no whitespace, ASCII only, no floats anywhere,
+negative numbers written with a leading `-` and no `+` for positive ones.
+Length: `138 + len(device_id) + digits(seq) + chars(temperature_centi_c) + digits(timestamp)`
+bytes, where `chars` includes a minus sign.
+
+```c
+char msg[256];
+int n = snprintf(msg, sizeof msg,
+    "{\"device_id\":\"%s\",\"protocol_version\":\"SENSOR_V2\","
+    "\"seq\":%lu,\"session_id\":\"%s\","
+    "\"temperature_centi_c\":%ld,\"timestamp\":%lld}",
+    device_id, (unsigned long)seq, session_id_hex32,
+    (long)temp_centi_c, (long long)unix_seconds);
+/* sign exactly n bytes with the same Ed25519 key used for AUTH_V2 */
+```
+
+Request body (key order and whitespace in the HTTP body do not matter):
+
+```json
+{
+  "device_id": "SIM-DEV-ZED-001",
+  "protocol_version": "SENSOR_V2",
+  "session_id": "<32 lowercase hex>",
+  "seq": 1,
+  "timestamp": 1767225630,
+  "temperature_centi_c": 2508,
+  "signature": "<128 lowercase hex>"
+}
+```
+
+### 6.2 Server checks (in this order)
+
+| Check | Reason code | HTTP |
+|---|---|---|
+| request body well-formed (types, ranges, lowercase hex, `SENSOR_V2`) | — (validation) | 422 |
+| session token present | (header missing) | 401 |
+| token is a live session | `ERR_SESSION_NOT_FOUND` / `ERR_SESSION_EXPIRED` / `ERR_SESSION_REVOKED` | 401 |
+| `device_id` is the session's device | `ERR_DEVICE_SESSION_MISMATCH` | 403 |
+| signed `session_id` is this session's id | `ERR_SESSION_BINDING_MISMATCH` | 403 |
+| Ed25519 signature over the canonical message | `ERR_INVALID_TELEMETRY_SIGNATURE` | 401 |
+| `timestamp` within ±30 s | `ERR_TIMESTAMP_OUT_OF_RANGE` | 401 |
+| `seq` equals a seq already accepted in this session | `ERR_SEQUENCE_REPLAYED` | 409 |
+| `seq` lower than the last accepted seq (never used) | `ERR_SEQUENCE_OUT_OF_ORDER` | 409 |
+
+The server stores the last accepted `seq` per session and advances it atomically
+(two concurrent copies of one reading cannot both be accepted). A rejected reading
+does not advance `seq`. Every rejection is written to the audit log with the
+`session_id` and the token's display prefix only. A new session (new login)
+starts again at `seq` 1.
+
+### 6.3 Telemetry test vectors
+
+Both use the demo seed and public key from section 4 (demo values only) and a fixed
+`session_id`. Vector B checks negative-temperature formatting.
+
+```testvector-telemetry-a
+device_id: SIM-DEV-ZED-001
+seed_hex: 3031323334353637383961626364656630313233343536373839616263646566
+public_key_hex: 23bc54912c1e6e92c4a86825c867e27ffdc555bffbd4244f17a26abfffee965d
+session_id: 00112233445566778899aabbccddeeff
+seq: 1
+timestamp: 1767225630
+temperature_centi_c: 2508
+message_len: 168
+message_sha256: 1bf07f37a50c389ed6cdca716e8c5458cf4b838bbcb0ca8729a045db46620fba
+message: {"device_id":"SIM-DEV-ZED-001","protocol_version":"SENSOR_V2","seq":1,"session_id":"00112233445566778899aabbccddeeff","temperature_centi_c":2508,"timestamp":1767225630}
+signature: 1231e45f08f2233a13039acb6b24078f15df05f95eb284b95fcf284f3f0b74bf00bd7d04689831581bb4aaf9699610e8302afc9409eda2c36ccffd93ef7bae03
+```
+
+```testvector-telemetry-b
+device_id: SIM-DEV-ZED-001
+seed_hex: 3031323334353637383961626364656630313233343536373839616263646566
+public_key_hex: 23bc54912c1e6e92c4a86825c867e27ffdc555bffbd4244f17a26abfffee965d
+session_id: 00112233445566778899aabbccddeeff
+seq: 2
+timestamp: 1767225631
+temperature_centi_c: -512
+message_len: 168
+message_sha256: 9181d7a67fadd740c42f024cd22d2139661a518a4190b6036e5b6f3ba06a085a
+message: {"device_id":"SIM-DEV-ZED-001","protocol_version":"SENSOR_V2","seq":2,"session_id":"00112233445566778899aabbccddeeff","temperature_centi_c":-512,"timestamp":1767225631}
+signature: 9ae48dd20f23e1dc163c09323b2f57b4170741f99b7695aa2ea8be8b4f236af13e9247f870fd0a692bb783174a319dac6081cf8054416cc8b6fcb1a89e154f01
+```
+
+`backend/tests/test_telemetry_v2.py` checks both blocks against the server code.
+
+### 6.4 Changes from the previous (unsigned) reading format
+
+| | Before (removed) | SENSOR_V2 |
+|---|---|---|
+| authorization | session token only | session token **and** Ed25519 signature bound to `session_id` |
+| temperature | float `temperature_celsius` | integer `temperature_centi_c` |
+| replay protection | none (identical body accepted twice) | per-session `seq`, stored server-side |
+| timestamp | optional float, not checked (stored as sent) | integer, ±30 s, signed |
+
+Database: startup adds columns only (`device_sessions.session_id`, `device_sessions.last_seq`,
+`sensor_readings.temperature_centi_c`, `sensor_readings.seq`, `sensor_readings.session_id`).
+Existing rows are kept unchanged; readings stored before SENSOR_V2 show no `seq`.

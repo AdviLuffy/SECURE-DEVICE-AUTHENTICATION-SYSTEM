@@ -271,6 +271,7 @@ class AuthenticationService:
             reason_code=None,
             message="Device identity and firmware measurement successfully verified.",
             session_token=session["session_token"],
+            session_id=session["session_id"],
             session_expires_at=session["expires_at"],
             firmware_verified=True,
             **hw_labels

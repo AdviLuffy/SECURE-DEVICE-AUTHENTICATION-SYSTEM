@@ -7,7 +7,9 @@ import {
   ArrowLeft,
   ArrowRight,
   Lock,
-  Clock
+  Clock,
+  Copy,
+  ShieldOff
 } from 'lucide-react';
 import { api } from '../api';
 import type {
@@ -163,7 +165,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onBackToHome, view
       if (res.session_token_prefix) setSimSessionPrefix(res.session_token_prefix);
       const reading: SensorReading = res.reading;
       setActionMessage({
-        text: `✓ Telemetry Accepted (${sourceLabelFor(reading.is_simulated)}): ${reading.temperature_celsius}°C recorded under authenticated session ${reading.authenticated_session_id}`,
+        text: `✓ Telemetry Accepted (${sourceLabelFor(reading.is_simulated)}): ${reading.temperature_celsius}°C signed reading seq ${reading.seq} accepted (session ${reading.authenticated_session_id})`,
         type: 'success'
       });
     } catch (err: any) {
@@ -549,6 +551,32 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onBackToHome, view
                 </div>
               </button>
 
+              <button
+                onClick={() => handleRunScenario('replayed_reading', 'Replayed Reading')}
+                disabled={isLoading}
+                className="btn-test-control"
+                title="Simulated: sends a valid signed reading, then the identical bytes again"
+              >
+                <Copy size={14} style={{ color: '#888', flexShrink: 0 }} />
+                <div>
+                  <div style={{ color: '#E0E0E0' }}>Replayed Reading</div>
+                  <div style={{ fontSize: '10px', color: '#666' }}>Tests ERR_SEQUENCE_REPLAYED</div>
+                </div>
+              </button>
+
+              <button
+                onClick={() => handleRunScenario('bad_telemetry_signature', 'Bad Telemetry Signature')}
+                disabled={isLoading}
+                className="btn-test-control"
+                title="Simulated: a signed reading with one signature byte changed"
+              >
+                <ShieldOff size={14} style={{ color: '#888', flexShrink: 0 }} />
+                <div>
+                  <div style={{ color: '#E0E0E0' }}>Bad Telemetry Signature</div>
+                  <div style={{ fontSize: '10px', color: '#666' }}>Tests ERR_INVALID_TELEMETRY_SIGNATURE</div>
+                </div>
+              </button>
+
             </div>
           </div>
 
@@ -567,7 +595,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onBackToHome, view
                 Sensor Telemetry
               </h2>
               <div style={{ fontSize: '12px', color: '#777', marginTop: '2px' }}>
-                Strictly gated behind active authenticated session tokens
+                SENSOR_V2: session token + Ed25519-signed reading + increasing seq
               </div>
             </div>
 
@@ -613,6 +641,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onBackToHome, view
                   <th>Device</th>
                   <th>Source</th>
                   <th>Temp</th>
+                  <th>Seq</th>
                   <th>Session</th>
                   <th>Time</th>
                 </tr>
@@ -620,7 +649,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onBackToHome, view
               <tbody>
                 {readings.length === 0 ? (
                   <tr>
-                    <td colSpan={5} style={{ textAlign: 'center', color: '#555', padding: '24px 0' }}>
+                    <td colSpan={6} style={{ textAlign: 'center', color: '#555', padding: '24px 0' }}>
                       No sensor telemetry admitted yet. Authenticate to submit data.
                     </td>
                   </tr>
@@ -629,7 +658,10 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onBackToHome, view
                     <tr key={r.id}>
                       <td className="font-mono" style={{ color: '#F5F5F5' }}>{r.device_id}</td>
                       <td><span className={badgeClassFor(r.is_simulated)}>{sourceLabelFor(r.is_simulated)}</span></td>
-                      <td style={{ color: '#10B981', fontWeight: 500 }}>{r.temperature_celsius.toFixed(1)} °C</td>
+                      <td style={{ color: '#10B981', fontWeight: 500 }}>
+                        {r.temperature_centi_c !== null ? (r.temperature_centi_c / 100).toFixed(2) : r.temperature_celsius.toFixed(1)} °C
+                      </td>
+                      <td className="font-mono" style={{ fontSize: '10px', color: '#888' }}>{r.seq ?? '—'}</td>
                       <td className="font-mono" style={{ fontSize: '10px', color: '#666' }}>
                         {r.authenticated_session_id ? `${r.authenticated_session_id.slice(0, 10)}...` : '—'}
                       </td>

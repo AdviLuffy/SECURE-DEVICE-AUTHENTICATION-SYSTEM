@@ -9,19 +9,15 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.sensor_service import SensorService
-from test_sensor_access import authenticate_demo_device  # tests/ is on sys.path (pytest prepend mode)
+from telemetry_helpers import login, signed_reading, post_reading  # tests/ is on sys.path
 
 client = TestClient(app)
 DEVICE_ID = "SIM-DEV-ZED-001"
 
 
 def test_item1_submit_response_does_not_echo_raw_token():
-    token = authenticate_demo_device()
-    resp = client.post(
-        "/api/sensor/readings",
-        json={"device_id": DEVICE_ID, "temperature_celsius": 23.4},
-        headers={"X-Device-Session-Token": token},
-    )
+    token, session_id = login(client)
+    resp = post_reading(client, token, signed_reading(session_id, 1, 2340))
     assert resp.status_code == 200
     body = resp.json()
     assert token not in resp.text
@@ -29,12 +25,8 @@ def test_item1_submit_response_does_not_echo_raw_token():
 
 
 def test_item1_readings_list_never_contains_usable_token():
-    token = authenticate_demo_device()
-    submit = client.post(
-        "/api/sensor/readings",
-        json={"device_id": DEVICE_ID, "temperature_celsius": 24.1},
-        headers={"X-Device-Session-Token": token},
-    )
+    token, session_id = login(client)
+    submit = post_reading(client, token, signed_reading(session_id, 1, 2410))
     assert submit.status_code == 200
     reading_id = submit.json()["id"]
 
@@ -46,11 +38,7 @@ def test_item1_readings_list_never_contains_usable_token():
 
     # Whatever the listing exposes must not work as a credential.
     scraped = row["authenticated_session_id"]
-    forged = client.post(
-        "/api/sensor/readings",
-        json={"device_id": DEVICE_ID, "temperature_celsius": 99.9},
-        headers={"X-Device-Session-Token": scraped},
-    )
+    forged = post_reading(client, scraped, signed_reading(session_id, 2, 9990))
     assert forged.status_code == 401
 
 

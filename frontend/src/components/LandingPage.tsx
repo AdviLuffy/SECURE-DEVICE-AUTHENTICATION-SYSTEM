@@ -378,7 +378,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <div style={{ fontSize: '11px', color: '#10B981', marginBottom: '4px' }}>INGESTION GATEWAY</div>
               <div style={{ fontSize: '14px', color: '#F5F5F5', fontWeight: 600, marginBottom: '6px' }}>Ephemeral Session Token</div>
               <div style={{ fontSize: '12px', color: '#888' }}>
-                Grants short-lived session token. Temperature telemetry rejected without valid session.
+                Grants short-lived session token. Temperature readings must be signed and sequenced within that session.
               </div>
             </div>
 
@@ -599,7 +599,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               3. Telemetry Access Control
             </h3>
             <p style={{ fontSize: '13px', color: '#888', lineHeight: 1.6 }}>
-              Sensor readings cannot be submitted without an active authenticated session token. Any failed verification completely blocks access to protected sensor-data operations.
+              Sensor readings are accepted only with an active session token and an Ed25519 signature from the device over the reading, bound to the session and carrying a strictly increasing sequence number, so replayed or altered readings are rejected. Any failed verification blocks access to protected sensor-data operations.
             </p>
           </div>
 

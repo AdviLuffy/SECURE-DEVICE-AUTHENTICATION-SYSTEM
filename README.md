@@ -47,7 +47,8 @@ The Secure Device Authentication System enforces a strict zero-trust boundary: *
 3. **Replay Protection:** 256-bit cryptographically secure pseudorandom nonces generated with `secrets.token_hex(32)`. Atomic check-and-consume transaction prevents race conditions and re-injection attacks.
 4. **Deterministic Canonical Serialization (AUTH_V2):** The signed message is canonical JSON with sorted keys, no whitespace, ASCII only, lowercase hex and an integer timestamp, so bare-metal C firmware can rebuild it with `snprintf`. The exact byte layout and a test vector are in [`docs/PROTOCOL.md`](docs/PROTOCOL.md). AUTH_V1 / SHA-256 evidence is rejected. Device and server sign and verify exactly the same bytes.
 5. **Evidence Freshness:** The signed evidence timestamp must be within ±30 s of server time (`ERR_TIMESTAMP_OUT_OF_RANGE`), checked after the signature is verified.
-6. **Session Authorization:** Ephemeral session tokens (`dauth_<token_urlsafe>`) issued upon successful attestation, strictly bound to the authenticated `device_id`. Submissions using a different device ID or expired session are rejected with HTTP 403 / 401.
+6. **Signed Telemetry (SENSOR_V2):** Each temperature reading is signed by the device's Ed25519 key over canonical JSON containing `device_id`, the session's public `session_id` (random, not derived from the token), a per-session `seq` (strictly increasing from 1, gaps allowed), `timestamp` (±30 s) and `temperature_centi_c` (integer hundredths of a degree, −5000…15000). The token travels only in the request header. Rejections: `ERR_INVALID_TELEMETRY_SIGNATURE`, `ERR_SEQUENCE_REPLAYED`, `ERR_SEQUENCE_OUT_OF_ORDER`, `ERR_SESSION_BINDING_MISMATCH`, `ERR_TIMESTAMP_OUT_OF_RANGE`. Byte layout and test vector: [`docs/PROTOCOL.md`](docs/PROTOCOL.md).
+7. **Session Authorization:** Ephemeral session tokens (`dauth_<token_urlsafe>`) issued upon successful attestation, strictly bound to the authenticated `device_id`. Submissions using a different device ID or expired session are rejected with HTTP 403 / 401.
 
 ---
 
@@ -61,7 +62,7 @@ The Secure Device Authentication System enforces a strict zero-trust boundary: *
 | `POST` | `/api/authentication/challenge` | Generate fresh single-use nonce | Public |
 | `POST` | `/api/authentication/verify` | Verify signed evidence & issue session token | Public |
 | `GET` | `/api/authentication/history` | Audit log of attestation outcomes | Open in development; session token or `X-Admin-API-Key` when `APP_ENV=production` or `REQUIRE_TELEMETRY_AUTH=true` |
-| `POST` | `/api/sensor/readings` | Ingest temperature telemetry | `X-Device-Session-Token` |
+| `POST` | `/api/sensor/readings` | Ingest one signed SENSOR_V2 temperature reading | `X-Device-Session-Token` + Ed25519-signed body |
 | `GET` | `/api/sensor/readings` | Retrieve verified sensor data | Open in development; session token or `X-Admin-API-Key` when `APP_ENV=production` or `REQUIRE_TELEMETRY_AUTH=true` |
 | `POST` | `/api/sensor/sessions/revoke` | Revoke active session token | The session's own token, or `X-Admin-API-Key` |
 | `GET` | `/api/security/events` | Inspect real-time intrusion & security telemetry | Open in development; session token or `X-Admin-API-Key` when `APP_ENV=production` or `REQUIRE_TELEMETRY_AUTH=true` |
@@ -115,7 +116,7 @@ The Command Center will be available at `http://localhost:5173`.
 
 ## 5. Automated Tests
 
-The backend test suite (154 tests at the time of writing) runs against a temporary database, so it never touches `backend/secure_auth.db`:
+The backend test suite (193 tests at the time of writing) runs against a temporary database, so it never touches `backend/secure_auth.db`:
 
 ```bash
 cd backend
@@ -139,7 +140,7 @@ python -m pytest -v
 14. `test_14_unauthorized_device_registry_modification` — Modifying registry without `X-Admin-API-Key` rejected (HTTP 403).
 15. `test_15_security_events_telemetry_and_zero_trust` — Audit trail records and telemetry verified.
 
-Newer test files cover the audit fixes: `test_session_token_exposure.py`, `test_session_revocation_scope.py`, `test_simulator_endpoint_hardening.py`, `test_db_isolation.py`, `test_admin_key_policy.py`, `test_python_compat.py`, `test_input_bounds.py`, `test_error_leakage.py`, `test_hardware_labelling.py`, `test_demo_scenarios.py`, `test_protocol_v2.py` (including the `docs/PROTOCOL.md` test vector).
+Newer test files cover the audit fixes: `test_session_token_exposure.py`, `test_session_revocation_scope.py`, `test_simulator_endpoint_hardening.py`, `test_db_isolation.py`, `test_admin_key_policy.py`, `test_python_compat.py`, `test_input_bounds.py`, `test_error_leakage.py`, `test_hardware_labelling.py`, `test_demo_scenarios.py`, `test_protocol_v2.py` (including the `docs/PROTOCOL.md` test vector), `test_telemetry_v2.py` (signed readings, sequence numbers, telemetry test vector).
 
 ---
 
@@ -162,6 +163,9 @@ python -m simulator.device_simulator --replay-nonce
 
 # Simulate unauthenticated sensor data submission
 python -m simulator.device_simulator --unauthorized-sensor
+
+# Send the same signed reading twice (sequence-number replay)
+python -m simulator.device_simulator --replay-reading
 ```
 
 ---

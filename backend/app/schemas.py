@@ -103,6 +103,8 @@ class VerificationResult(BaseModel):
     reason_code: Optional[str] = None
     message: str
     session_token: Optional[str] = None
+    # Public SENSOR_V2 binding id (32 hex, random, not derived from the token).
+    session_id: Optional[str] = None
     session_expires_at: Optional[float] = None
     firmware_verified: bool
     # Derived from the registered device's hardware_type; None when the device is unknown.
@@ -111,9 +113,20 @@ class VerificationResult(BaseModel):
 
 
 class SensorReadingSubmission(BaseModel):
+    """SENSOR_V2 signed temperature reading (see docs/PROTOCOL.md). The session token
+    travels only in the X-Device-Session-Token header; the signed body carries the
+    public session_id. No floats: temperature is an integer in hundredths of a degree."""
     device_id: str = Field(..., min_length=3, max_length=64)
-    temperature_celsius: float = Field(..., ge=-50.0, le=150.0, description="Ambient or die temperature in Celsius")
-    timestamp: Optional[float] = None
+    protocol_version: Literal["SENSOR_V2"] = Field(..., description='Must be "SENSOR_V2"')
+    session_id: str = Field(..., min_length=32, max_length=32, pattern=r"^[0-9a-f]{32}$",
+                            description="Public session id returned by /api/authentication/verify")
+    seq: StrictInt = Field(..., ge=1, le=4294967295,
+                           description="Per-session sequence number, strictly increasing from 1 (gaps allowed)")
+    timestamp: StrictInt = Field(..., description="Unix time (seconds); within +/-30 s of server time")
+    temperature_centi_c: StrictInt = Field(..., ge=-5000, le=15000,
+                                           description="Temperature in hundredths of a degree C (2508 = 25.08 C)")
+    signature: str = Field(..., min_length=128, max_length=128, pattern=r"^[0-9a-f]{128}$",
+                           description="Ed25519 signature over the canonical SENSOR_V2 message (lowercase hex)")
 
     @field_validator("device_id")
     @classmethod
@@ -129,6 +142,10 @@ class SensorReadingResponse(BaseModel):
     timestamp_iso: str
     authenticated_session_id: str
     is_simulated: bool  # derived from the submitting device's hardware_type
+    # SENSOR_V2 fields; NULL for readings stored before item 12.
+    temperature_centi_c: Optional[int] = None
+    seq: Optional[int] = None
+    session_id: Optional[str] = None
     integrity_verified: bool = True
 
 

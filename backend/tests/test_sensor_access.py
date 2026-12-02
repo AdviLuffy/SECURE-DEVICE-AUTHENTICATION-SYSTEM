@@ -14,6 +14,7 @@ from app.main import app
 from app.crypto import sign_evidence, PROTOCOL_VERSION
 from app.device_registry import get_demo_device_keys, APPROVED_DEMO_FIRMWARE_HASH
 from app.sensor_service import sensor_service
+from telemetry_helpers import login, signed_reading, post_reading
 
 client = TestClient(app)
 
@@ -50,17 +51,15 @@ def authenticate_demo_device() -> str:
 
 def test_09_sensor_submission_before_authentication():
     """Test 9: Attempting to submit sensor readings without an authenticated session fails."""
-    resp = client.post("/api/sensor/readings", json={
-        "device_id": "SIM-DEV-ZED-001",
-        "temperature_celsius": 23.4
-    })
+    body = signed_reading("0" * 32, 1, 2340)  # correctly signed, but no session token sent
+    resp = post_reading(client, None, body)
     assert resp.status_code == 401
     assert "Authentication required" in resp.json()["detail"]
 
 
 def test_10_sensor_submission_after_session_expiration_or_revocation():
     """Test 10: Sensor submission fails after session is revoked or expired."""
-    session_token = authenticate_demo_device()
+    session_token, session_id = login(client)
 
     # Explicitly revoke the session token
     revoke_resp = client.post(
@@ -68,71 +67,46 @@ def test_10_sensor_submission_after_session_expiration_or_revocation():
     )
     assert revoke_resp.status_code == 200
 
-    # Attempt to post sensor reading with revoked session
-    resp = client.post(
-        "/api/sensor/readings",
-        headers={"X-Device-Session-Token": session_token},
-        json={
-            "device_id": "SIM-DEV-ZED-001",
-            "temperature_celsius": 25.1
-        }
-    )
+    # Attempt to post a correctly signed reading with the revoked session
+    resp = post_reading(client, session_token, signed_reading(session_id, 1, 2510))
     assert resp.status_code == 401
     assert "ERR_SESSION_REVOKED" in resp.json()["detail"]
 
     # Test expired session
-    fresh_session = authenticate_demo_device()
+    fresh_session, fresh_id = login(client)
     # Force expire in DB
     sensor_service.expire_session_for_test(fresh_session)
 
-    exp_resp = client.post(
-        "/api/sensor/readings",
-        headers={"X-Device-Session-Token": fresh_session},
-        json={
-            "device_id": "SIM-DEV-ZED-001",
-            "temperature_celsius": 25.1
-        }
-    )
+    exp_resp = post_reading(client, fresh_session, signed_reading(fresh_id, 1, 2510))
     assert exp_resp.status_code == 401
     assert "ERR_SESSION_EXPIRED" in exp_resp.json()["detail"]
 
 
 def test_11_sensor_submission_using_another_device_identity():
     """Test 11: Attempting to submit sensor data under device B using device A's session fails."""
-    # Obtain session token bound to SIM-DEV-ZED-001
-    session_token = authenticate_demo_device()
+    # Obtain session bound to SIM-DEV-ZED-001
+    session_token, session_id = login(client)
 
-    # Attempt to spoof a different device ID in the payload
+    # Attempt to spoof a different device ID in the (signed) payload
     spoofed_device_id = "ROGUE-DEVICE-SPOOF-007"
-    resp = client.post(
-        "/api/sensor/readings",
-        headers={"X-Device-Session-Token": session_token},
-        json={
-            "device_id": spoofed_device_id,
-            "temperature_celsius": 28.0
-        }
-    )
+    resp = post_reading(client, session_token,
+                        signed_reading(session_id, 1, 2800, device_id=spoofed_device_id))
     assert resp.status_code == 403
     assert "does not match the authenticated session" in resp.json()["detail"]
 
 
 def test_12_valid_sensor_submission_after_authentication():
-    """Test 12: Submitting sensor telemetry with matching valid session succeeds."""
+    """Test 12: Submitting a signed SENSOR_V2 reading with a matching valid session succeeds."""
     device_id = "SIM-DEV-ZED-001"
-    session_token = authenticate_demo_device()
+    session_token, session_id = login(client)
 
-    resp = client.post(
-        "/api/sensor/readings",
-        headers={"X-Device-Session-Token": session_token},
-        json={
-            "device_id": device_id,
-            "temperature_celsius": 24.6
-        }
-    )
+    resp = post_reading(client, session_token, signed_reading(session_id, 1, 2460))
     assert resp.status_code == 200
     reading = resp.json()
     assert reading["device_id"] == device_id
     assert reading["temperature_celsius"] == 24.6
+    assert reading["temperature_centi_c"] == 2460
+    assert reading["seq"] == 1 and reading["session_id"] == session_id
     assert reading["is_simulated"] is True
     assert reading["integrity_verified"] is True
     # Only the non-secret session prefix is returned, never the raw bearer token (audit item 1).

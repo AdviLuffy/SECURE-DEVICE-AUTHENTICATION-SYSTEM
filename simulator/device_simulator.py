@@ -23,7 +23,9 @@ from app.crypto import (
     sign_evidence,
     calculate_sha384,
     PROTOCOL_VERSION,
-    MEASUREMENT_ALG
+    MEASUREMENT_ALG,
+    sign_telemetry,
+    TELEMETRY_PROTOCOL_VERSION
 )
 from app.device_registry import (
     get_demo_device_keys,
@@ -52,6 +54,8 @@ class DeviceSimulator:
         self.firmware_image = APPROVED_DEMO_FIRMWARE
         self.firmware_measurement = calculate_sha384(self.firmware_image)
         self.active_session_token: str | None = None
+        self.active_session_id: str | None = None  # public SENSOR_V2 binding id
+        self.next_seq = 1
 
     def request_challenge(self) -> dict:
         """Step B: Request single-use authentication challenge from server."""
@@ -129,6 +133,8 @@ class DeviceSimulator:
 
         if response.status_code == 200 and data.get("authenticated"):
             self.active_session_token = data.get("session_token")
+            self.active_session_id = data.get("session_id")
+            self.next_seq = 1
         
         return {
             "status_code": response.status_code,
@@ -136,24 +142,41 @@ class DeviceSimulator:
             "used_nonce": nonce
         }
 
+    def build_signed_reading(self, temperature_centi_c: int, seq: int | None = None,
+                             device_id: str | None = None) -> dict:
+        """Step D: SENSOR_V2 reading signed with the device key (docs/PROTOCOL.md).
+        temperature_centi_c is an integer in hundredths of a degree (2508 = 25.08 C)."""
+        session_id = self.active_session_id or "0" * 32  # placeholder when not logged in
+        if seq is None:
+            seq, self.next_seq = self.next_seq, self.next_seq + 1
+        dev = device_id or self.device_id
+        ts = int(time.time())
+        return {
+            "device_id": dev,
+            "protocol_version": TELEMETRY_PROTOCOL_VERSION,
+            "session_id": session_id,
+            "seq": seq,
+            "timestamp": ts,
+            "temperature_centi_c": temperature_centi_c,
+            "signature": sign_telemetry(self.private_key, dev, session_id, seq, ts, temperature_centi_c),
+        }
+
     def submit_temperature_reading(
         self,
-        temperature_celsius: float = 24.5,
+        temperature_centi_c: int = 2450,
         session_token: str | None = None,
-        spoof_device_id: str | None = None
+        spoof_device_id: str | None = None,
+        payload: dict | None = None
     ) -> dict:
-        """Step E: Submit temperature reading gated by authenticated session."""
+        """Step E: Submit a signed reading; the token goes only in the header."""
         token = session_token or self.active_session_token
         url = f"{self.base_url}/api/sensor/readings"
         headers = {}
         if token:
             headers["X-Device-Session-Token"] = token
 
-        payload = {
-            "device_id": spoof_device_id or self.device_id,
-            "temperature_celsius": temperature_celsius,
-            "timestamp": time.time()
-        }
+        if payload is None:
+            payload = self.build_signed_reading(temperature_centi_c, device_id=spoof_device_id)
 
         response = httpx.post(url, json=payload, headers=headers, timeout=10.0)
         return {
@@ -170,6 +193,7 @@ def main():
     parser.add_argument("--tamper-firmware", action="store_true", help="Simulate tampered firmware attack")
     parser.add_argument("--replay-nonce", action="store_true", help="Simulate replay attack with consumed nonce")
     parser.add_argument("--unauthorized-sensor", action="store_true", help="Submit sensor data without session token")
+    parser.add_argument("--replay-reading", action="store_true", help="Send the same signed reading twice (seq replay)")
     args = parser.parse_args()
 
     sim = DeviceSimulator(base_url=args.url)
@@ -183,7 +207,7 @@ def main():
         print(f"Status: {auth['status_code']}, Result: {auth['result']}")
         if sim.active_session_token:
             print("\n--- Submitting Authorized Sensor Telemetry ---")
-            sensor = sim.submit_temperature_reading(temperature_celsius=26.8)
+            sensor = sim.submit_temperature_reading(temperature_centi_c=2680)
             print(f"Sensor Status: {sensor['status_code']}, Body: {sensor['body']}")
 
     elif args.tamper_signature:
@@ -206,11 +230,20 @@ def main():
 
     elif args.unauthorized_sensor:
         print("\n--- Simulating Sensor Data Submission Without Authentication ---")
-        sensor = sim.submit_temperature_reading(temperature_celsius=31.2, session_token=None)
+        sensor = sim.submit_temperature_reading(temperature_centi_c=3120, session_token=None)
         print(f"Sensor Status: {sensor['status_code']} -> {sensor['body']}")
 
+    elif args.replay_reading:
+        print("\n--- Simulating Replayed Telemetry (same seq sent twice) ---")
+        sim.authenticate()
+        reading = sim.build_signed_reading(2508)
+        first = sim.submit_temperature_reading(payload=reading)
+        print(f"First submission: {first['status_code']} (seq {reading['seq']})")
+        again = sim.submit_temperature_reading(payload=reading)
+        print(f"Replayed submission: {again['status_code']} -> {again['body']}")
+
     else:
-        print("No scenario specified. Use --honest, --tamper-signature, --tamper-firmware, --replay-nonce, or --unauthorized-sensor")
+        print("No scenario specified. Use --honest, --tamper-signature, --tamper-firmware, --replay-nonce, --unauthorized-sensor or --replay-reading")
 
 
 if __name__ == "__main__":

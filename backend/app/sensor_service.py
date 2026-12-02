@@ -12,11 +12,16 @@ import datetime
 import secrets
 from typing import Optional, List, Dict, Any, Tuple
 from pathlib import Path
-from app.config import settings
-from app.crypto import calculate_sha256
+from app.config import settings, AUTH_TIMESTAMP_MAX_DRIFT_SECONDS
+from app.crypto import calculate_sha256, generate_session_id, verify_telemetry_signature
 from app.audit_log import audit_logger
 from app.device_registry import device_registry
 from app import hardware
+
+
+# Existing accepted range (-50 C .. 150 C), in hundredths of a degree.
+TEMP_CENTI_MIN = -5000
+TEMP_CENTI_MAX = 15000
 
 
 class SensorService:
@@ -98,6 +103,19 @@ class SensorService:
                 WHERE authenticated_session_id LIKE 'dauth\\_%' ESCAPE '\\'
                   AND length(authenticated_session_id) > 15
             """)
+            # SENSOR_V2 (item 12): additive columns only. Existing rows keep NULL /
+            # default values; legacy sessions without a session_id cannot submit readings.
+            self._add_column_if_missing(conn, "device_sessions", "session_id", "TEXT")
+            self._add_column_if_missing(conn, "device_sessions", "last_seq", "INTEGER NOT NULL DEFAULT 0")
+            self._add_column_if_missing(conn, "sensor_readings", "temperature_centi_c", "INTEGER")
+            self._add_column_if_missing(conn, "sensor_readings", "seq", "INTEGER")
+            self._add_column_if_missing(conn, "sensor_readings", "session_id", "TEXT")
+            conn.execute("""
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_session_id ON device_sessions(session_id)
+            """)
+            conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_readings_session_seq ON sensor_readings(session_id, seq)
+            """)
             conn.execute("""
                 CREATE INDEX IF NOT EXISTS idx_sessions_hash ON device_sessions(token_hash)
             """)
@@ -106,24 +124,34 @@ class SensorService:
             """)
             conn.commit()
 
+    @staticmethod
+    def _add_column_if_missing(conn: sqlite3.Connection, table: str, column: str, decl: str) -> None:
+        cols = [row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()]
+        if column not in cols:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+
     def create_session(self, device_id: str) -> Dict[str, Any]:
         """Issue a fresh cryptographically random session token for an authenticated device."""
         raw_token = f"dauth_{secrets.token_urlsafe(32)}"
         token_hash = calculate_sha256(raw_token)
         token_prefix = raw_token[:12] + "..."
+        # Public telemetry binding id: random, independent of the token (safe to sign/log).
+        session_id = generate_session_id()
         now = time.time()
         expires_at = now + settings.session_expiry_seconds
 
         with self._get_connection() as conn:
             conn.execute("""
                 INSERT INTO device_sessions (
-                    token_hash, token_prefix, device_id, created_at, expires_at, is_revoked
-                ) VALUES (?, ?, ?, ?, ?, 0)
-            """, (token_hash, token_prefix, device_id, now, expires_at))
+                    token_hash, token_prefix, device_id, created_at, expires_at, is_revoked,
+                    session_id, last_seq
+                ) VALUES (?, ?, ?, ?, ?, 0, ?, 0)
+            """, (token_hash, token_prefix, device_id, now, expires_at, session_id))
             conn.commit()
 
         return {
             "session_token": raw_token,
+            "session_id": session_id,
             "device_id": device_id,
             "created_at": now,
             "expires_at": expires_at
@@ -193,93 +221,128 @@ class SensorService:
             row = cursor.fetchone()
             return row["count"] if row else 0
 
-    def submit_reading(
+    def _reject(self, event_type: str, severity: str, device_id: str, reason: str,
+                details: Dict[str, Any]) -> Tuple[bool, str, None]:
+        audit_logger.log_security_event(
+            event_type=event_type, severity=severity, device_id=device_id,
+            reason_code=reason, details=details,
+        )
+        return False, reason, None
+
+    def submit_signed_reading(
         self,
         session_token: str,
         device_id: str,
-        temperature_celsius: float,
-        timestamp: Optional[float] = None
+        session_id: str,
+        seq: int,
+        timestamp: int,
+        temperature_centi_c: int,
+        signature: str,
     ) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
         """
-        Validate session authorization and record verified sensor telemetry.
-        Gated strictly: device_id in submission must match session device_id.
+        Accept one SENSOR_V2 reading (see docs/PROTOCOL.md). Checks, in order:
+        session token valid -> device matches session -> signed session_id matches the
+        session -> Ed25519 signature -> timestamp within +/-30 s -> temperature range ->
+        seq strictly greater than the session's last accepted seq (atomic). Rejections
+        are logged; logs carry the token prefix / session_id only, never the token.
         """
+        prefix = (session_token[:12] + "...") if session_token and len(session_token) > 12 else "..."
         if not session_token:
-            audit_logger.log_security_event(
-                event_type="SENSOR_UNAUTHORIZED",
-                severity="CRITICAL",
-                device_id=device_id,
-                reason_code="ERR_MISSING_SESSION_TOKEN",
-                details={"message": "Sensor reading submitted without session token"}
-            )
-            return False, "ERR_MISSING_SESSION_TOKEN", None
+            return self._reject("SENSOR_UNAUTHORIZED", "CRITICAL", device_id, "ERR_MISSING_SESSION_TOKEN",
+                                {"message": "Sensor reading submitted without session token"})
 
         is_valid, reason, session = self.validate_session(session_token)
         if not is_valid:
-            audit_logger.log_security_event(
-                event_type="SENSOR_UNAUTHORIZED",
-                severity="WARNING",
-                device_id=device_id,
-                reason_code=reason,
-                details={"session_token_prefix": session_token[:12] + "..." if len(session_token) > 12 else session_token}
-            )
-            return False, reason, None
+            return self._reject("SENSOR_UNAUTHORIZED", "WARNING", device_id, reason,
+                                {"session_token_prefix": prefix})
 
-        # Check device identifier matches session binding
         if session["device_id"] != device_id:
-            audit_logger.log_security_event(
-                event_type="SENSOR_UNAUTHORIZED",
-                severity="CRITICAL",
-                device_id=device_id,
-                reason_code="ERR_DEVICE_SESSION_MISMATCH",
-                details={
-                    "claimed_device_id": device_id,
-                    "session_bound_device_id": session["device_id"]
-                }
-            )
-            return False, "ERR_DEVICE_SESSION_MISMATCH", None
+            return self._reject("SENSOR_UNAUTHORIZED", "CRITICAL", device_id, "ERR_DEVICE_SESSION_MISMATCH",
+                                {"claimed_device_id": device_id, "session_bound_device_id": session["device_id"]})
 
-        # Accept reading. Only the non-secret token prefix is stored/returned as the
-        # session reference; the raw bearer token is never persisted or echoed back.
-        session_ref = session["token_prefix"]
-        # Simulated/real label comes from the registered device's hardware_type.
+        if not session.get("session_id") or session["session_id"] != session_id:
+            return self._reject("TELEMETRY_REJECTED_BINDING", "CRITICAL", device_id, "ERR_SESSION_BINDING_MISMATCH",
+                                {"session_token_prefix": prefix, "claimed_session_id": session_id})
+
         device = device_registry.get_device(device_id)
-        reading_is_simulated = hardware.is_simulated(device.get("hardware_type") if device else None)
-        now = timestamp or time.time()
-        now_iso = datetime.datetime.fromtimestamp(now, tz=datetime.timezone.utc).isoformat()
+        if not device or device.get("status") == "REVOKED":
+            reason = "ERR_UNKNOWN_DEVICE" if not device else "ERR_DEVICE_REVOKED"
+            return self._reject("SENSOR_UNAUTHORIZED", "CRITICAL", device_id, reason, {"session_id": session_id})
+
+        if not verify_telemetry_signature(device["public_key_hex"], device_id, session_id, seq,
+                                          timestamp, temperature_centi_c, signature):
+            return self._reject("TELEMETRY_REJECTED_SIGNATURE", "CRITICAL", device_id, "ERR_INVALID_TELEMETRY_SIGNATURE",
+                                {"session_id": session_id, "seq": seq})
+
+        server_now = int(time.time())
+        if abs(timestamp - server_now) > AUTH_TIMESTAMP_MAX_DRIFT_SECONDS:
+            return self._reject("TELEMETRY_REJECTED_TIMESTAMP", "WARNING", device_id, "ERR_TIMESTAMP_OUT_OF_RANGE",
+                                {"session_id": session_id, "seq": seq, "drift_seconds": timestamp - server_now,
+                                 "max_drift_seconds": AUTH_TIMESTAMP_MAX_DRIFT_SECONDS})
+
+        if not TEMP_CENTI_MIN <= temperature_centi_c <= TEMP_CENTI_MAX:
+            return self._reject("TELEMETRY_REJECTED_RANGE", "WARNING", device_id, "ERR_TEMPERATURE_OUT_OF_RANGE",
+                                {"session_id": session_id, "seq": seq, "temperature_centi_c": temperature_centi_c})
+
+        reading_is_simulated = hardware.is_simulated(device.get("hardware_type"))
+        temperature_celsius = temperature_centi_c / 100.0
+        timestamp_iso = datetime.datetime.fromtimestamp(timestamp, tz=datetime.timezone.utc).isoformat()
         reading_id = str(uuid.uuid4())
-        with self._get_connection() as conn:
+        token_hash = session["token_hash"]
+
+        conn = self._get_connection()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            # Atomic: only one request can move last_seq past this value.
+            cursor = conn.execute(
+                "UPDATE device_sessions SET last_seq = ? WHERE token_hash = ? AND last_seq < ?",
+                (seq, token_hash, seq),
+            )
+            if cursor.rowcount != 1:
+                last_seq = conn.execute("SELECT last_seq FROM device_sessions WHERE token_hash = ?",
+                                        (token_hash,)).fetchone()["last_seq"]
+                seen = conn.execute("SELECT 1 FROM sensor_readings WHERE session_id = ? AND seq = ?",
+                                    (session_id, seq)).fetchone()
+                conn.rollback()
+                if seq == last_seq or seen:
+                    return self._reject("TELEMETRY_REJECTED_REPLAY", "CRITICAL", device_id, "ERR_SEQUENCE_REPLAYED",
+                                        {"session_id": session_id, "seq": seq, "last_seq": last_seq})
+                return self._reject("TELEMETRY_REJECTED_OUT_OF_ORDER", "WARNING", device_id, "ERR_SEQUENCE_OUT_OF_ORDER",
+                                    {"session_id": session_id, "seq": seq, "last_seq": last_seq})
             conn.execute("""
                 INSERT INTO sensor_readings (
                     id, device_id, temperature_celsius, timestamp, timestamp_iso,
-                    authenticated_session_id, is_simulated, integrity_verified
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, 1)
-            """, (
-                reading_id,
-                device_id,
-                float(temperature_celsius),
-                now,
-                now_iso,
-                session_ref,
-                1 if reading_is_simulated else 0
-            ))
+                    authenticated_session_id, is_simulated, integrity_verified,
+                    temperature_centi_c, seq, session_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+            """, (reading_id, device_id, temperature_celsius, float(timestamp), timestamp_iso,
+                  session["token_prefix"], 1 if reading_is_simulated else 0,
+                  temperature_centi_c, seq, session_id))
             conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
         audit_logger.log_security_event(
             event_type="SENSOR_RECORDED",
             severity="INFO",
             device_id=device_id,
             reason_code="READING_ACCEPTED",
-            details={"temperature_celsius": temperature_celsius, "reading_id": reading_id}
+            details={"temperature_centi_c": temperature_centi_c, "reading_id": reading_id,
+                     "session_id": session_id, "seq": seq}
         )
-
         reading = {
             "id": reading_id,
             "device_id": device_id,
-            "temperature_celsius": float(temperature_celsius),
-            "timestamp": now,
-            "timestamp_iso": now_iso,
-            "authenticated_session_id": session_ref,
+            "temperature_celsius": temperature_celsius,
+            "temperature_centi_c": temperature_centi_c,
+            "seq": seq,
+            "session_id": session_id,
+            "timestamp": float(timestamp),
+            "timestamp_iso": timestamp_iso,
+            "authenticated_session_id": session["token_prefix"],
             "is_simulated": reading_is_simulated,
             "integrity_verified": True
         }
@@ -289,12 +352,12 @@ class SensorService:
         with self._get_connection() as conn:
             if device_id:
                 cursor = conn.execute(
-                    "SELECT * FROM sensor_readings WHERE device_id = ? ORDER BY timestamp DESC LIMIT ?",
+                    "SELECT * FROM sensor_readings WHERE device_id = ? ORDER BY timestamp DESC, seq DESC LIMIT ?",
                     (device_id, limit)
                 )
             else:
                 cursor = conn.execute(
-                    "SELECT * FROM sensor_readings ORDER BY timestamp DESC LIMIT ?",
+                    "SELECT * FROM sensor_readings ORDER BY timestamp DESC, seq DESC LIMIT ?",
                     (limit,)
                 )
             rows = cursor.fetchall()

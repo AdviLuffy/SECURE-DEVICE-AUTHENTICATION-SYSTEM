@@ -19,7 +19,9 @@ from app.crypto import (
     calculate_sha256,
     calculate_sha384,
     PROTOCOL_VERSION,
-    MEASUREMENT_ALG
+    MEASUREMENT_ALG,
+    sign_telemetry,
+    TELEMETRY_PROTOCOL_VERSION
 )
 from app.schemas import (
     DeviceRegisterRequest,
@@ -321,8 +323,9 @@ def submit_sensor_reading(
     authorization: Optional[str] = Header(None)
 ):
     """
-    Submit sensor readings.
-    Requires a valid, unexpired, unrevoked session token matching the submitted device ID.
+    Submit one SENSOR_V2 signed temperature reading (docs/PROTOCOL.md).
+    Requires the session token in the header AND an Ed25519-signed body bound to the
+    session's public session_id, with a strictly increasing per-session seq.
     """
     # Extract session token from custom header or Bearer authorization
     token = x_device_session_token
@@ -335,11 +338,14 @@ def submit_sensor_reading(
             detail="Authentication required: missing 'X-Device-Session-Token' or 'Authorization: Bearer <token>' header."
         )
 
-    success, reason, recorded = sensor_service.submit_reading(
+    success, reason, recorded = sensor_service.submit_signed_reading(
         session_token=token,
         device_id=reading.device_id,
-        temperature_celsius=reading.temperature_celsius,
-        timestamp=reading.timestamp
+        session_id=reading.session_id,
+        seq=reading.seq,
+        timestamp=reading.timestamp,
+        temperature_centi_c=reading.temperature_centi_c,
+        signature=reading.signature,
     )
 
     if not success:
@@ -353,6 +359,15 @@ def submit_sensor_reading(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail=f"Unauthorized: session invalid ({reason})."
             )
+        elif reason == "ERR_SESSION_BINDING_MISMATCH":
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                                detail=f"Forbidden: signed session_id does not match the session ({reason}).")
+        elif reason in ("ERR_INVALID_TELEMETRY_SIGNATURE", "ERR_TIMESTAMP_OUT_OF_RANGE"):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED,
+                                detail=f"Telemetry rejected ({reason}).")
+        elif reason in ("ERR_SEQUENCE_REPLAYED", "ERR_SEQUENCE_OUT_OF_ORDER"):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                                detail=f"Telemetry rejected ({reason}).")
         else:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -494,7 +509,7 @@ def get_security_events(
 # Simulated device memory. Like a real device, the simulated device keeps its own
 # session token; it is held server-side here and never returned to the browser.
 _sim_device_lock = threading.Lock()
-_sim_device_state: dict = {"session_token": None}
+_sim_device_state: dict = {"session_token": None, "session_id": None, "next_seq": 1}
 
 
 def _is_loopback_client(request: Request) -> bool:
@@ -505,6 +520,67 @@ def _is_loopback_client(request: Request) -> bool:
         return ipaddress.ip_address(host).is_loopback
     except ValueError:
         return False
+
+
+def _sim_login(private_key, device_id: str) -> dict:
+    """Run a normal AUTH_V2 login for the simulated device; returns the real values."""
+    challenge = replay_manager.create_challenge(device_id)
+    nonce = challenge["nonce"]
+    now = int(time.time())
+    sig = sign_evidence(private_key=private_key, device_id=device_id, nonce=nonce,
+                        firmware_measurement=APPROVED_DEMO_FIRMWARE_HASH,
+                        protocol_version=PROTOCOL_VERSION, timestamp=now)
+    evidence = AuthenticationEvidence(device_id=device_id, nonce=nonce,
+                                      firmware_measurement=APPROVED_DEMO_FIRMWARE_HASH,
+                                      measurement_alg=MEASUREMENT_ALG, protocol_version=PROTOCOL_VERSION,
+                                      timestamp=now, signature=sig)
+    result = auth_service.verify_device_evidence(evidence, client_ip="127.0.0.1 (Simulator)")
+    if not result.authenticated or not result.session_token or not result.session_id:
+        raise HTTPException(status_code=500, detail="Authentication step failed in simulator")
+    return {"nonce": nonce, "evidence": evidence, "result": result}
+
+
+def _sim_held_session(private_key, device_id: str):
+    """The simulated device's own session (token stays server-side). Logs in if needed.
+    Returns (token, session_id, login_or_None)."""
+    with _sim_device_lock:
+        token, session_id = _sim_device_state["session_token"], _sim_device_state["session_id"]
+    if token and session_id and sensor_service.validate_session(token)[0]:
+        return token, session_id, None
+    login = _sim_login(private_key, device_id)
+    with _sim_device_lock:
+        _sim_device_state.update(session_token=login["result"].session_token,
+                                 session_id=login["result"].session_id, next_seq=1)
+    return login["result"].session_token, login["result"].session_id, login
+
+
+def _sim_next_seq() -> int:
+    with _sim_device_lock:
+        seq = _sim_device_state["next_seq"]
+        _sim_device_state["next_seq"] = seq + 1
+    return seq
+
+
+def _sim_signed_reading(private_key, device_id: str, session_id: str, seq: int, temp_centi: int) -> dict:
+    """A SENSOR_V2 reading exactly as a device would send it (no token in it)."""
+    ts = int(time.time())
+    return {"device_id": device_id, "protocol_version": TELEMETRY_PROTOCOL_VERSION,
+            "session_id": session_id, "seq": seq, "timestamp": ts, "temperature_centi_c": temp_centi,
+            "signature": sign_telemetry(private_key, device_id, session_id, seq, ts, temp_centi)}
+
+
+def _sim_submit(token: str, reading: dict) -> dict:
+    fields = {k: v for k, v in reading.items() if k != "protocol_version"}
+    success, reason, recorded = sensor_service.submit_signed_reading(session_token=token, **fields)
+    return {"status": "ACCEPTED" if success else "REJECTED",
+            "reason_code": None if success else reason, "reading": recorded}
+
+
+def _sim_temp_centi(temperature_celsius: Optional[float]) -> int:
+    import random
+    if temperature_celsius is None:
+        return int(round((22.0 + random.uniform(0.5, 6.5)) * 100))
+    return int(round(temperature_celsius * 100))
 
 
 def _redact_verification(result: dict) -> dict:
@@ -519,7 +595,7 @@ def _redact_verification(result: dict) -> dict:
 @app.post("/api/simulator/execute")
 def execute_simulator_scenario(
     request: Request,
-    scenario: str = Query(..., description="honest_auth | tamper_sig | tamper_firmware | replay_nonce | honest_sensor | unauthorized_sensor | spoofed_sensor | expired_session"),
+    scenario: str = Query(..., description="honest_auth | tamper_sig | tamper_firmware | replay_nonce | honest_sensor | unauthorized_sensor | spoofed_sensor | expired_session | replayed_reading | bad_telemetry_signature"),
     temperature_celsius: Optional[float] = Query(None, ge=-50.0, le=150.0, description="honest_sensor only: value to submit (random if omitted)"),
     x_admin_api_key: Optional[str] = Header(None, alias="X-Admin-API-Key")
 ):
@@ -595,7 +671,8 @@ def execute_simulator_scenario(
         result = auth_service.verify_device_evidence(evidence, client_ip="127.0.0.1 (Simulator)")
         if result.authenticated and result.session_token:
             with _sim_device_lock:
-                _sim_device_state["session_token"] = result.session_token
+                _sim_device_state.update(session_token=result.session_token,
+                                         session_id=result.session_id, next_seq=1)
         return {
             "scenario": scenario,
             "challenge_nonce": nonce,
@@ -639,147 +716,47 @@ def execute_simulator_scenario(
             "replay_attempt": _redact_verification(replay_result.model_dump())
         }
 
-    elif scenario == "honest_sensor":
-        # Reuse the simulated device's held session while it is still valid
-        with _sim_device_lock:
-            held_token = _sim_device_state["session_token"]
-        if held_token and sensor_service.validate_session(held_token)[0]:
-            import random
-            temp = temperature_celsius if temperature_celsius is not None else round(22.0 + random.uniform(0.5, 6.5), 1)
-            success, reason, reading = sensor_service.submit_reading(
-                session_token=held_token,
-                device_id=device_id,
-                temperature_celsius=temp
-            )
-            return {
-                "scenario": scenario,
-                "session_token_prefix": held_token[:12] + "...",
-                "reauthenticated": False,
-                "reading": reading,
-                "reason_code": None if success else reason,
-                "status": "ACCEPTED" if success else "REJECTED"
-            }
+    elif scenario in ("honest_sensor", "replayed_reading", "bad_telemetry_signature", "unauthorized_sensor"):
+        # The simulated device's held session (logs in first if it has none / it expired).
+        token, session_id, login = _sim_held_session(private_key, device_id)
+        temp_centi = _sim_temp_centi(temperature_celsius)
+        reading = _sim_signed_reading(private_key, device_id, session_id, _sim_next_seq(), temp_centi)
+        base = {"scenario": scenario, "session_token_prefix": token[:12] + "...",
+                "session_id": session_id, "reauthenticated": login is not None, "telemetry": reading}
+        if login is not None:
+            base.update(challenge_nonce=login["nonce"], evidence_submitted=login["evidence"].model_dump(),
+                        verification_result=_redact_verification(login["result"].model_dump()))
 
-        # Otherwise authenticate first to get a fresh session
-        challenge = replay_manager.create_challenge(device_id)
-        nonce = challenge["nonce"]
-        now = int(time.time())
-        sig = sign_evidence(
-            private_key=private_key,
-            device_id=device_id,
-            nonce=nonce,
-            firmware_measurement=APPROVED_DEMO_FIRMWARE_HASH,
-            protocol_version=PROTOCOL_VERSION,
-            timestamp=now
-        )
-        evidence = AuthenticationEvidence(
-            device_id=device_id,
-            nonce=nonce,
-            firmware_measurement=APPROVED_DEMO_FIRMWARE_HASH,
-            protocol_version=PROTOCOL_VERSION,
-            measurement_alg=MEASUREMENT_ALG,
-            timestamp=now,
-            signature=sig
-        )
-        auth_res = auth_service.verify_device_evidence(evidence, client_ip="127.0.0.1 (Simulator)")
-        if not auth_res.authenticated or not auth_res.session_token:
-            raise HTTPException(status_code=500, detail="Authentication step failed in simulator")
-        with _sim_device_lock:
-            _sim_device_state["session_token"] = auth_res.session_token
+        if scenario == "honest_sensor":
+            return {**base, **_sim_submit(token, reading)}
 
-        import random
-        temp = temperature_celsius if temperature_celsius is not None else round(22.0 + random.uniform(0.5, 6.5), 1)
-        success, reason, reading = sensor_service.submit_reading(
-            session_token=auth_res.session_token,
-            device_id=device_id,
-            temperature_celsius=temp
-        )
-        return {
-            "scenario": scenario,
-            "session_token_prefix": auth_res.session_token[:12] + "...",
-            "reauthenticated": True,
-            "reading": reading,
-            "reason_code": None if success else reason,
-            "status": "ACCEPTED" if success else "REJECTED"
-        }
+        if scenario == "unauthorized_sensor":
+            # Correctly signed reading, but sent without any session token.
+            return {**base, **_sim_submit("", reading)}
 
-    elif scenario == "unauthorized_sensor":
-        # Submit without session token
-        success, reason, reading = sensor_service.submit_reading(
-            session_token="",
-            device_id=device_id,
-            temperature_celsius=31.5
-        )
-        return {
-            "scenario": scenario,
-            "success": success,
-            "reason_code": reason,
-            "status": "REJECTED"
-        }
+        if scenario == "bad_telemetry_signature":
+            sig = reading["signature"]
+            reading = {**reading, "signature": ("00" if sig[:2] != "00" else "ff") + sig[2:]}
+            return {**base, "telemetry": reading, **_sim_submit(token, reading)}
+
+        # replayed_reading: submit a valid reading, then send the identical bytes again.
+        first = _sim_submit(token, reading)
+        replay = _sim_submit(token, reading)
+        return {**base, "first_submission": first, "replayed_submission": replay,
+                "status": replay["status"], "reason_code": replay["reason_code"], "reading": None}
 
     elif scenario == "spoofed_sensor":
-        # Authenticate device A
-        challenge = replay_manager.create_challenge(device_id)
-        nonce = challenge["nonce"]
-        now = int(time.time())
-        sig = sign_evidence(
-            private_key=private_key,
-            device_id=device_id,
-            nonce=nonce,
-            firmware_measurement=APPROVED_DEMO_FIRMWARE_HASH,
-            protocol_version=PROTOCOL_VERSION,
-            timestamp=now
-        )
-        evidence = AuthenticationEvidence(
-            device_id=device_id,
-            nonce=nonce,
-            firmware_measurement=APPROVED_DEMO_FIRMWARE_HASH,
-            protocol_version=PROTOCOL_VERSION,
-            measurement_alg=MEASUREMENT_ALG,
-            timestamp=now,
-            signature=sig
-        )
-        auth_res = auth_service.verify_device_evidence(evidence, client_ip="127.0.0.1 (Simulator)")
-        
-        # Attempt to submit sensor reading for ROGUE-DEV-999 with SIM-DEV-ZED-001's session
-        success, reason, reading = sensor_service.submit_reading(
-            session_token=auth_res.session_token,
-            device_id="ROGUE-DEV-999",
-            temperature_celsius=45.0
-        )
-        return {
-            "scenario": scenario,
-            "success": success,
-            "reason_code": reason,
-            "status": "REJECTED"
-        }
+        # Authenticate device A, then submit a reading claiming to be ROGUE-DEVICE-999.
+        login = _sim_login(private_key, device_id)
+        token, session_id = login["result"].session_token, login["result"].session_id
+        reading = _sim_signed_reading(private_key, "ROGUE-DEVICE-999", session_id, 1, 4500)
+        return {"scenario": scenario, "session_id": session_id, "telemetry": reading,
+                **_sim_submit(token, reading)}
 
     elif scenario == "expired_session":
-        # Authenticate normally to obtain a FRESH, separate session (not the held one).
-        challenge = replay_manager.create_challenge(device_id)
-        nonce = challenge["nonce"]
-        now = int(time.time())
-        sig = sign_evidence(
-            private_key=private_key,
-            device_id=device_id,
-            nonce=nonce,
-            firmware_measurement=APPROVED_DEMO_FIRMWARE_HASH,
-            protocol_version=PROTOCOL_VERSION,
-            timestamp=now
-        )
-        evidence = AuthenticationEvidence(
-            device_id=device_id,
-            nonce=nonce,
-            firmware_measurement=APPROVED_DEMO_FIRMWARE_HASH,
-            protocol_version=PROTOCOL_VERSION,
-            measurement_alg=MEASUREMENT_ALG,
-            timestamp=now,
-            signature=sig
-        )
-        auth_res = auth_service.verify_device_evidence(evidence, client_ip="127.0.0.1 (Simulator)")
-        if not auth_res.authenticated or not auth_res.session_token:
-            raise HTTPException(status_code=500, detail="Authentication step failed in simulator")
-        expired_token = auth_res.session_token
+        # Fresh, separate session (not the held one), then simulated expiry.
+        login = _sim_login(private_key, device_id)
+        expired_token, session_id = login["result"].session_token, login["result"].session_id
         expired_prefix = expired_token[:12] + "..."
 
         # Simulated expiry: move only THIS session's expiry into the past instead of
@@ -794,24 +771,18 @@ def execute_simulator_scenario(
             details={"session_prefix": expired_prefix,
                      "note": "Simulator moved this session's expiry into the past (demo only)."}
         )
-
-        # Submit through the normal ingestion path; it must be rejected and logged.
-        temp = temperature_celsius if temperature_celsius is not None else 23.0
-        success, reason, reading = sensor_service.submit_reading(
-            session_token=expired_token,
-            device_id=device_id,
-            temperature_celsius=temp
-        )
+        reading = _sim_signed_reading(private_key, device_id, session_id, 1, _sim_temp_centi(
+            temperature_celsius if temperature_celsius is not None else 23.0))
         return {
             "scenario": scenario,
-            "challenge_nonce": nonce,
-            "evidence_submitted": evidence.model_dump(),
-            "verification_result": _redact_verification(auth_res.model_dump()),
+            "challenge_nonce": login["nonce"],
+            "evidence_submitted": login["evidence"].model_dump(),
+            "verification_result": _redact_verification(login["result"].model_dump()),
             "session_token_prefix": expired_prefix,
+            "session_id": session_id,
             "simulated_expiry": True,
-            "reading": reading,
-            "reason_code": None if success else reason,
-            "status": "ACCEPTED" if success else "REJECTED"
+            "telemetry": reading,
+            **_sim_submit(expired_token, reading),
         }
 
     else:

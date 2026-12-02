@@ -48,31 +48,6 @@ export const api = {
     return data;
   },
 
-  async submitSensorReading(
-    deviceId: string,
-    temperatureCelsius: number,
-    sessionToken?: string
-  ): Promise<SensorReading> {
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (sessionToken) {
-      headers['X-Device-Session-Token'] = sessionToken;
-    }
-    const res = await fetch(`${API_BASE}/api/sensor/readings`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        device_id: deviceId,
-        temperature_celsius: temperatureCelsius,
-        timestamp: Date.now() / 1000
-      })
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.detail || `Sensor submission failed (${res.status})`);
-    }
-    return res.json();
-  },
-
   async getSensorReadings(deviceId?: string): Promise<SensorReading[]> {
     const url = deviceId
       ? `${API_BASE}/api/sensor/readings?device_id=${encodeURIComponent(deviceId)}&limit=50`

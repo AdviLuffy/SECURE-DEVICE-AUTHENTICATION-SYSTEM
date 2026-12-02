@@ -38,7 +38,12 @@ def test_13_malformed_requests_and_invalid_field_types():
         headers={"X-Device-Session-Token": "some-token"},
         json={
             "device_id": "SIM-DEV-ZED-001",
-            "temperature_celsius": 999.0  # Exceeds max 150.0 C limit
+            "protocol_version": "SENSOR_V2",
+            "session_id": "0" * 32,
+            "seq": 1,
+            "timestamp": 1767225630,
+            "temperature_centi_c": 99900,  # 999.00 C: exceeds max 150.00 C limit
+            "signature": "0" * 128
         }
     )
     assert resp.status_code == 422
