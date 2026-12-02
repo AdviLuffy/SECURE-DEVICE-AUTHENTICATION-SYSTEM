@@ -1,0 +1,6 @@
+{
+  "device_id": "ZED-PROTO-001",
+  "name": "ZedBoard prototype (Zynq-7000 XC7Z020)",
+  "public_key_hex": "REPLACE_WITH_64_LOWERCASE_HEX_ED25519_PUBLIC_KEY_PRINTED_BY_FIRMWARE",
+  "expected_firmware_sha384": "REPLACE_WITH_96_LOWERCASE_HEX_SHA384_FROM_THE_ACCELERATOR"
+}

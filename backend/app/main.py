@@ -333,6 +333,15 @@ def submit_sensor_reading(
         token = authorization.split("Bearer ", 1)[1].strip()
 
     if not token:
+        # Logged like every other rejected reading (e.g. a gateway forwarding a READING
+        # before login or after a restart; docs/PROTOCOL.md 7.3).
+        audit_logger.log_security_event(
+            event_type="SENSOR_UNAUTHORIZED",
+            severity="CRITICAL",
+            device_id=reading.device_id,
+            reason_code="ERR_MISSING_SESSION_TOKEN",
+            details={"message": "Sensor reading submitted without session token", "seq": reading.seq}
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication required: missing 'X-Device-Session-Token' or 'Authorization: Bearer <token>' header."

@@ -275,3 +275,150 @@ signature: 9ae48dd20f23e1dc163c09323b2f57b4170741f99b7695aa2ea8be8b4f236af13e924
 Database: startup adds columns only (`device_sessions.session_id`, `device_sessions.last_seq`,
 `sensor_readings.temperature_centi_c`, `sensor_readings.seq`, `sensor_readings.session_id`).
 Existing rows are kept unchanged; readings stored before SENSOR_V2 show no `seq`.
+
+## 7. Device ↔ gateway serial link UART_V1
+
+The ZedBoard has no network stack in this design. The Cortex-A9 firmware talks to a
+Python gateway on a PC over the PS UART; the gateway forwards to this server over
+HTTP. **The gateway never signs anything and never sees the device key.** It also
+keeps the session **token** to itself: the token never crosses the UART. The device
+only needs the public `session_id`.
+
+### 7.1 Physical layer and framing
+
+- PS UART (ZedBoard USB-UART), **115200 baud, 8 data bits, no parity, 1 stop bit**, no flow control.
+- **One JSON object per line**, terminated by `\n` (0x0A). The gateway also accepts and
+  strips a `\r` before the `\n`.
+- **Maximum line length: 640 bytes including the `\n`.** (The longest legal line is
+  EVIDENCE: 470 bytes with a 15-character `device_id`, 519 with the maximum 64.) A device
+  can use a fixed `char line[640]` buffer.
+- Characters: printable ASCII 0x20–0x7E only. No JSON escapes are ever needed.
+- Lines starting with `#` are **debug output**: the gateway logs them and otherwise
+  ignores them. Empty lines are ignored.
+- Every message has a `"type"` field first. Lines the device sends should have no
+  whitespace and the key order shown below (so they can be built with `snprintf`);
+  the gateway parses them as ordinary JSON, so order and whitespace are not strictly
+  required.
+- Lines the gateway sends always have exactly the fields and key order shown below,
+  no whitespace, and string values without escapes, so the device can parse them with
+  `strstr` for `"type":"…"`, fixed-length copies (`"nonce":"` → 64 chars,
+  `"session_id":"` → 32 chars) and `strtoul`/`strtoll` for numbers.
+
+### 7.2 Messages
+
+Device → gateway:
+
+| type | Fields (in this order) | Sent when |
+|---|---|---|
+| `HELLO` | `device_id`, `proto` = `"UART_V1"` | after boot, and whenever a re-login is needed |
+| `EVIDENCE` | `device_id`, `nonce`, `firmware_measurement`, `measurement_alg`, `protocol_version`, `timestamp`, `signature` (exactly the AUTH_V2 fields, section 3) | after CHALLENGE, within the nonce's 60 s |
+| `READING` | `device_id`, `protocol_version`, `session_id`, `seq`, `timestamp`, `temperature_centi_c`, `signature` (exactly the SENSOR_V2 fields, section 6) | after SESSION, one per reading |
+
+Gateway → device:
+
+| type | Fields (in this order) | Reply to |
+|---|---|---|
+| `CHALLENGE` | `nonce` (64 hex), `ttl` (seconds), `time` (server Unix time, integer) | HELLO |
+| `SESSION` | `session_id` (32 hex), `expires_in` (seconds) | EVIDENCE that the server accepted |
+| `ACK` | `seq` | READING that the server accepted |
+| `ERROR` | `for` (`HELLO`/`EVIDENCE`/`READING`/`LINE`), `code`, `seq` (the READING's seq, else 0) | any request that failed |
+
+The `type` field is **not** part of any signed message. For EVIDENCE and READING the
+gateway removes `type`, forwards the remaining fields unchanged as the HTTP JSON body,
+and adds the session token header itself for READING.
+
+The `time` in CHALLENGE comes from the server (the challenge's `created_at`). The
+device sets its clock offset from it, so its signed timestamps stay within ±30 s even
+without an RTC or network time. A wrong `time` cannot make the server accept anything:
+the server checks every timestamp against its own clock.
+
+### 7.3 Rules
+
+- **Strictly one request in flight.** The device sends one line and waits for exactly
+  one reply line (ignoring `#` lines) before sending the next request.
+- **Device reply timeout: 8 s.** No reply → assume the link or gateway was lost and
+  start again with HELLO.
+- **Gateway line timeout: 2 s.** A line whose `\n` has not arrived 2 s after its first
+  byte is discarded and answered with `ERROR` `for:"LINE"` `code:"GW_LINE_TIMEOUT"`.
+- **Gateway HTTP timeout: 5 s** per server request (→ `GW_BACKEND_TIMEOUT`); server not
+  reachable → `GW_BACKEND_UNREACHABLE`.
+- **Login:** HELLO → CHALLENGE → EVIDENCE → SESSION. On SESSION the device stores
+  `session_id` and resets its `seq` counter, so the next READING uses **seq = 1**.
+- **Re-login** (new HELLO; seq restarts at 1; the device keeps the new `session_id` from
+  the new SESSION) when any of these happens:
+  - device reboot or reset (all RAM state is gone anyway);
+  - reply timeout (8 s);
+  - a READING answered with `ERR_SESSION_EXPIRED`, `ERR_SESSION_NOT_FOUND`,
+    `ERR_SESSION_REVOKED`, `ERR_SESSION_BINDING_MISMATCH`, `ERR_MISSING_SESSION_TOKEN`,
+    `ERR_SEQUENCE_REPLAYED` or `ERR_SEQUENCE_OUT_OF_ORDER` (the last two mean the device's
+    seq counter is out of step);
+  - proactively when the session is close to expiry (recommended: 240 s after SESSION;
+    `expires_in` is 300 s);
+  - any ERROR for HELLO or EVIDENCE (wait 5 s first).
+- **Gateway on HELLO:** forgets any token it held for this serial port, then requests a
+  new challenge. After a serial reconnect (port lost and reopened) or a gateway restart
+  it also holds no token, so the device's next READING is forwarded **without** a token:
+  the server rejects and logs it, the device gets `ERR_MISSING_SESSION_TOKEN` and logs in
+  again. A READING sent before any login is handled the same way.
+- **Gateway on READING:** forwards it exactly once and never retries on its own;
+  `ERR_SEQUENCE_REPLAYED` / `ERR_SEQUENCE_OUT_OF_ORDER` come only from the server.
+- **Error codes** in `ERROR.code` are either the server's reason code (`ERR_…`, sections
+  1 and 6.2) or a gateway code:
+
+  | Gateway code | Meaning |
+  |---|---|
+  | `GW_BAD_JSON` | line is not a single JSON object |
+  | `GW_LINE_TOO_LONG` | more than 640 bytes before `\n` (the rest of the line is discarded) |
+  | `GW_LINE_TIMEOUT` | no `\n` within 2 s of the line's first byte |
+  | `GW_UNKNOWN_TYPE` | `type` missing or not HELLO / EVIDENCE / READING |
+  | `GW_MALFORMED` | the server answered 422 (missing fields, wrong types, uppercase hex, …) |
+  | `GW_BACKEND_TIMEOUT` / `GW_BACKEND_UNREACHABLE` | the server did not answer / could not be reached |
+  | `GW_HTTP_<status>` | any other server error without a reason code |
+
+- **Logging:** the gateway logs every line in both directions with a timestamp and the
+  outcome. It never logs the session token (only its display prefix).
+
+### 7.4 C sketch (device side)
+
+```c
+static char line[640];
+
+/* READING: exactly the SENSOR_V2 fields, with "type" first */
+int n = snprintf(line, sizeof line,
+    "{\"type\":\"READING\",\"device_id\":\"%s\",\"protocol_version\":\"SENSOR_V2\","
+    "\"session_id\":\"%s\",\"seq\":%lu,\"timestamp\":%lld,"
+    "\"temperature_centi_c\":%ld,\"signature\":\"%s\"}\n",
+    device_id, session_id, (unsigned long)seq, (long long)ts,
+    (long)temp_centi_c, sig_hex128);
+uart_write(line, n);
+
+/* parsing a gateway reply */
+if (strstr(rx, "\"type\":\"SESSION\"")) {
+    const char *p = strstr(rx, "\"session_id\":\"");
+    if (p) { memcpy(session_id, p + 14, 32); session_id[32] = '\0'; seq = 1; }
+}
+```
+
+### 7.5 Example exchange
+
+Demo values only, taken from the test vectors in sections 4 and 6.3 so every signature
+below can be checked (a real server issues a random nonce and session_id). `>` is
+device → gateway, `<` is gateway → device.
+
+```uart-example
+> # boot: SIM-DEV-ZED-001 fw demo, sensor ok
+> {"type":"HELLO","device_id":"SIM-DEV-ZED-001","proto":"UART_V1"}
+< {"type":"CHALLENGE","nonce":"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f","ttl":60,"time":1767225600}
+> {"type":"EVIDENCE","device_id":"SIM-DEV-ZED-001","nonce":"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f","firmware_measurement":"c49735ac0c8f300574d21db0c115147cef40e67fcb67a757feeea5d0dee10eb12f1cfba54910d18817bf051283c36f68","measurement_alg":"SHA-384","protocol_version":"AUTH_V2","timestamp":1767225600,"signature":"0470befad5b10f89f293fe6bbd05236f80af3bc99d3fc5c9bee58ebe956b2abd062755a9a8fd6ccfb60ae4413782f24e5e143a84ac7b05769d330911094e690e"}
+< {"type":"SESSION","session_id":"00112233445566778899aabbccddeeff","expires_in":300}
+> {"type":"READING","device_id":"SIM-DEV-ZED-001","protocol_version":"SENSOR_V2","session_id":"00112233445566778899aabbccddeeff","seq":1,"timestamp":1767225630,"temperature_centi_c":2508,"signature":"1231e45f08f2233a13039acb6b24078f15df05f95eb284b95fcf284f3f0b74bf00bd7d04689831581bb4aaf9699610e8302afc9409eda2c36ccffd93ef7bae03"}
+< {"type":"ACK","seq":1}
+> # bme280 raw adc=0x7e1a0
+> {"type":"READING","device_id":"SIM-DEV-ZED-001","protocol_version":"SENSOR_V2","session_id":"00112233445566778899aabbccddeeff","seq":2,"timestamp":1767225631,"temperature_centi_c":-512,"signature":"9ae48dd20f23e1dc163c09323b2f57b4170741f99b7695aa2ea8be8b4f236af13e9247f870fd0a692bb783174a319dac6081cf8054416cc8b6fcb1a89e154f01"}
+< {"type":"ACK","seq":2}
+> {"type":"READING","device_id":"SIM-DEV-ZED-001","protocol_version":"SENSOR_V2","session_id":"00112233445566778899aabbccddeeff","seq":2,"timestamp":1767225631,"temperature_centi_c":-512,"signature":"9ae48dd20f23e1dc163c09323b2f57b4170741f99b7695aa2ea8be8b4f236af13e9247f870fd0a692bb783174a319dac6081cf8054416cc8b6fcb1a89e154f01"}
+< {"type":"ERROR","for":"READING","code":"ERR_SEQUENCE_REPLAYED","seq":2}
+```
+
+The last READING is an exact resend of seq 2: the gateway forwards it, the server
+rejects and logs it, and the device is told why (and logs in again, per 7.3).

@@ -116,7 +116,7 @@ The Command Center will be available at `http://localhost:5173`.
 
 ## 5. Automated Tests
 
-The backend test suite (193 tests at the time of writing) runs against a temporary database, so it never touches `backend/secure_auth.db`:
+The backend test suite (212 tests at the time of writing) runs against a temporary database, so it never touches `backend/secure_auth.db`:
 
 ```bash
 cd backend
@@ -140,7 +140,7 @@ python -m pytest -v
 14. `test_14_unauthorized_device_registry_modification` — Modifying registry without `X-Admin-API-Key` rejected (HTTP 403).
 15. `test_15_security_events_telemetry_and_zero_trust` — Audit trail records and telemetry verified.
 
-Newer test files cover the audit fixes: `test_session_token_exposure.py`, `test_session_revocation_scope.py`, `test_simulator_endpoint_hardening.py`, `test_db_isolation.py`, `test_admin_key_policy.py`, `test_python_compat.py`, `test_input_bounds.py`, `test_error_leakage.py`, `test_hardware_labelling.py`, `test_demo_scenarios.py`, `test_protocol_v2.py` (including the `docs/PROTOCOL.md` test vector), `test_telemetry_v2.py` (signed readings, sequence numbers, telemetry test vector).
+Newer test files cover the audit fixes: `test_session_token_exposure.py`, `test_session_revocation_scope.py`, `test_simulator_endpoint_hardening.py`, `test_db_isolation.py`, `test_admin_key_policy.py`, `test_python_compat.py`, `test_input_bounds.py`, `test_error_leakage.py`, `test_hardware_labelling.py`, `test_demo_scenarios.py`, `test_protocol_v2.py` (including the `docs/PROTOCOL.md` test vector), `test_telemetry_v2.py` (signed readings, sequence numbers, telemetry test vector), `test_uart_gateway.py` (UART gateway + device emulator end to end).
 
 ---
 
@@ -170,12 +170,40 @@ python -m simulator.device_simulator --replay-reading
 
 ---
 
-## 7. Roadmap
+## 7. ZedBoard Path: UART Gateway, Device Emulator, Registration
+
+The board talks to a PC gateway over the PS UART (115200 8N1, one JSON object per line);
+the gateway forwards to this server over HTTP. It **only forwards**: it never signs, never
+holds the device key, and keeps the session token to itself (the token never crosses the
+UART and is never logged). Link specification and an example exchange:
+[`docs/PROTOCOL.md` section 7](docs/PROTOCOL.md).
+
+```bash
+# Whole chain without the board, in one process (gateway + device emulator over an
+# in-process pipe, against a running backend). The emulator uses the public demo key
+# and is labelled Simulated.
+python -m gateway.device_emulator --backend http://127.0.0.1:8000 --readings 3
+
+# Real board: gateway on the ZedBoard's serial port (needs pyserial: pip install pyserial)
+python -m gateway.uart_gateway --port COM5 --backend http://127.0.0.1:8000 --log gateway.log
+
+# Register the real board as ZEDBOARD_PROTOTYPE. Copy gateway/zedboard_device.example.json,
+# fill in the public key and the expected SHA-384 measurement printed by the firmware,
+# set ADMIN_API_KEY in the environment, then:
+python -m gateway.register_zedboard --device-file zedboard_device.json --dry-run
+python -m gateway.register_zedboard --device-file zedboard_device.json
+```
+
+## 8. Roadmap
+
+**Done in software (not yet run against the real board)**
+- UART→HTTP gateway (`gateway/uart_gateway.py`) and device emulator (`gateway/device_emulator.py`),
+  tested end to end with the emulator over an in-process pipe.
+- Registration tool for the board as a `ZEDBOARD_PROTOTYPE` device (`gateway/register_zedboard.py`).
 
 **In progress**
 - Caliptra-derived SHA-512/384 hash accelerator in the FPGA fabric (not a full Caliptra RoT).
 - BME280 temperature sensor read by FPGA logic; Cortex-A9 firmware sends readings over UART.
 
 **Planned**
-- UART→HTTP gateway that forwards the board's messages to this server.
-- Registering the board as a `ZEDBOARD_PROTOTYPE` device.
+- Cortex-A9 firmware implementing UART_V1, AUTH_V2 and SENSOR_V2, checked against the test vectors in `docs/PROTOCOL.md`.
