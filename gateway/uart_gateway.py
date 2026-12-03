@@ -6,9 +6,14 @@ its display prefix is).
 
 Usage (real port; needs pyserial):
     python -m gateway.uart_gateway --port COM5 --backend http://127.0.0.1:8000
+
+Operator replay test (docs/PROTOCOL.md 7.6): type "r" + Enter in the gateway console, or
+pass --replay-after N, to re-send the last forwarded READING unchanged. The server must
+reject it with ERR_SEQUENCE_REPLAYED; the gateway logs it as "OPERATOR REPLAY TEST".
 """
 
 import argparse
+import copy
 import json
 import logging
 import re
@@ -87,13 +92,22 @@ def error_line(for_: str, code: str, seq: int = 0) -> str:
 class Gateway:
     """Protocol logic for one serial port (one device). Thread-confined: use from one thread."""
 
-    def __init__(self, http: httpx.Client, base_url: str = "", logger: Optional[logging.Logger] = None):
-        """`http` should be created with timeout=HTTP_TIMEOUT_S (see make_http_client)."""
+    def __init__(self, http: httpx.Client, base_url: str = "", logger: Optional[logging.Logger] = None,
+                 replay_after: Optional[int] = None):
+        """`http` should be created with timeout=HTTP_TIMEOUT_S (see make_http_client).
+        `replay_after=N`: run one operator replay test right after the Nth ACKed reading."""
         self.http = http
         self.base_url = base_url.rstrip("/")
         self.log = logger or log
         self._token: Optional[str] = None   # bearer token: never sent over UART, never logged
         self._session_id: Optional[str] = None
+        # Operator replay test (docs/PROTOCOL.md 7.6): a copy of the last READING body
+        # forwarded in the current session, re-sent unchanged on demand. Never re-signed.
+        self._last_reading: Optional[dict] = None
+        self._replay_requested = threading.Event()  # set from the console thread
+        self.replay_after = replay_after
+        self._acks = 0
+        self.last_replay_result: Optional[str] = None
 
     # -- session state -----------------------------------------------------------------
     def reset_session(self, reason: str) -> None:
@@ -101,6 +115,7 @@ class Gateway:
             self.log.info("SESSION dropped (%s); token %s...", reason, self._token[:12])
         self._token = None
         self._session_id = None
+        self._last_reading = None
 
     @property
     def has_session(self) -> bool:
@@ -195,16 +210,58 @@ class Gateway:
     def _reading(self, body: dict) -> str:
         seq = body.get("seq") if isinstance(body.get("seq"), int) and not isinstance(body.get("seq"), bool) else 0
         token = self._token
+        self._last_reading = copy.deepcopy(body)
         resp, err = self._post("/api/sensor/readings", body, token=token)
         if err:
             return error_line("READING", err, seq)
         if resp.status_code == 200:
+            self._acks += 1
+            if self.replay_after is not None and self._acks == self.replay_after:
+                self._replay_requested.set()  # runs after the ACK has been written
             return _line(type="ACK", seq=seq)
         if resp.status_code == 401 and token is None:
             # Forwarded without a token (no login yet, or gateway restarted): the server
             # rejected and logged it; tell the device which rule applies.
             return error_line("READING", "ERR_MISSING_SESSION_TOKEN", seq)
         return error_line("READING", self._reason(resp), seq)
+
+    # -- operator replay test ----------------------------------------------------------
+    def request_replay(self) -> None:
+        """Thread-safe: ask the serve loop to run one operator replay test."""
+        self._replay_requested.set()
+
+    def operator_replay(self) -> Optional[str]:
+        """Re-send the last forwarded READING body, unchanged, to the server.
+
+        Demonstrates the server's replay protection on real-board traffic. The gateway
+        does not sign or modify anything; it re-sends the exact body it forwarded before.
+        Nothing is written to the device. Returns the server's reason code, "ACCEPTED",
+        a gateway error code, or None when there was nothing to replay.
+        """
+        body = self._last_reading
+        if body is None:
+            self.log.warning("OPERATOR REPLAY TEST: nothing to replay "
+                             "(no READING forwarded in the current session)")
+            return None
+        self.log.warning("OPERATOR REPLAY TEST: re-sending last READING seq %s unchanged "
+                         "(same body and signature; the gateway does not sign)", body.get("seq"))
+        resp, err = self._post("/api/sensor/readings", copy.deepcopy(body), token=self._token)
+        if err:
+            result = err
+        elif resp.status_code == 200:
+            result = "ACCEPTED"
+        else:
+            result = self._reason(resp)
+        self.last_replay_result = result
+        if result == "ERR_SEQUENCE_REPLAYED":
+            self.log.warning("OPERATOR REPLAY TEST: server answered %s %s: rejected as expected",
+                             resp.status_code, result)
+        elif result == "ACCEPTED":
+            self.log.error("OPERATOR REPLAY TEST: UNEXPECTED: server ACCEPTED the replayed reading")
+        else:
+            self.log.warning("OPERATOR REPLAY TEST: rejected with %s (expected ERR_SEQUENCE_REPLAYED)",
+                             result)
+        return result
 
     # -- byte-stream loop -------------------------------------------------------------
     def serve(self, port, stop: threading.Event, assembler: Optional[LineAssembler] = None) -> None:
@@ -221,19 +278,43 @@ class Gateway:
                     reply = self._tx(error_line("LINE", value))
                 if reply is not None:
                     port.write((reply + "\n").encode("ascii"))
+            # Between requests only, on this thread: the device never sees the replay.
+            if self._replay_requested.is_set():
+                self._replay_requested.clear()
+                self.operator_replay()
+
+
+CONSOLE_HELP = "gateway console: type r + Enter to run an OPERATOR REPLAY TEST (re-send the last READING)"
+
+
+def console_loop(gw: "Gateway", stream=None, out=None) -> None:
+    """Operator console on stdin: "r" + Enter requests one replay test."""
+    import sys
+    stream = stream or sys.stdin
+    out = out or sys.stdout
+    print(CONSOLE_HELP, file=out, flush=True)
+    for raw in stream:
+        cmd = raw.strip().lower()
+        if cmd == "r":
+            gw.request_replay()
+        elif cmd:
+            print(CONSOLE_HELP, file=out, flush=True)
 
 
 def make_http_client() -> httpx.Client:
     return httpx.Client(timeout=HTTP_TIMEOUT_S)
 
 
-def run_serial(port_name: str, backend: str, stop: Optional[threading.Event] = None) -> None:  # pragma: no cover
+def run_serial(port_name: str, backend: str, stop: Optional[threading.Event] = None,
+               replay_after: Optional[int] = None, console: bool = True) -> None:  # pragma: no cover
     """Real-port loop with reconnect: on any port error, wait 2 s and reopen.
     A reopened port starts with no session (the device may have rebooted)."""
     from gateway.transport import open_serial
     stop = stop or threading.Event()
     with make_http_client() as http:
-        gw = Gateway(http, backend)
+        gw = Gateway(http, backend, replay_after=replay_after)
+        if console:
+            threading.Thread(target=console_loop, args=(gw,), daemon=True).start()
         while not stop.is_set():
             try:
                 port = open_serial(port_name)
@@ -262,11 +343,16 @@ def main() -> None:  # pragma: no cover
     ap.add_argument("--port", required=True, help="serial port, e.g. COM5 or /dev/ttyUSB0")
     ap.add_argument("--backend", default="http://127.0.0.1:8000")
     ap.add_argument("--log", default="gateway.log", help="log file (every exchange; token never logged)")
+    ap.add_argument("--replay-after", type=int, metavar="N",
+                    help="OPERATOR REPLAY TEST: re-send the Nth ACKed reading once, right after its ACK")
+    ap.add_argument("--no-console", action="store_true", help="do not read operator commands from stdin")
     args = ap.parse_args()
+    if args.replay_after is not None and args.replay_after < 1:
+        ap.error("--replay-after must be >= 1")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
                         handlers=[logging.FileHandler(args.log), logging.StreamHandler()])
     try:
-        run_serial(args.port, args.backend)
+        run_serial(args.port, args.backend, replay_after=args.replay_after, console=not args.no_console)
     except KeyboardInterrupt:
         pass
 

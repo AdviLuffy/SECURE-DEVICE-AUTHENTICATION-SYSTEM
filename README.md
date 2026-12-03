@@ -116,7 +116,7 @@ The Command Center will be available at `http://localhost:5173`.
 
 ## 5. Automated Tests
 
-The backend test suite (212 tests at the time of writing) runs against a temporary database, so it never touches `backend/secure_auth.db`:
+The backend test suite (218 tests at the time of writing) runs against a temporary database, so it never touches `backend/secure_auth.db`:
 
 ```bash
 cd backend
@@ -187,6 +187,12 @@ python -m gateway.device_emulator --backend http://127.0.0.1:8000 --readings 3
 # Real board: gateway on the ZedBoard's serial port (needs pyserial: pip install pyserial)
 python -m gateway.uart_gateway --port COM5 --backend http://127.0.0.1:8000 --log gateway.log
 
+# Operator replay test: type r + Enter in the gateway console (or start it with
+# --replay-after N) to re-send the last forwarded reading unchanged. The server must reject
+# it with ERR_SEQUENCE_REPLAYED; it shows in the dashboard's security events and in the
+# gateway log as "OPERATOR REPLAY TEST". Without the board:
+python -m gateway.device_emulator --backend http://127.0.0.1:8000 --readings 3 --replay-after 2
+
 # Register the real board as ZEDBOARD_PROTOTYPE. Copy gateway/zedboard_device.example.json,
 # fill in the public key and the expected SHA-384 measurement printed by the firmware,
 # set ADMIN_API_KEY in the environment, then:
@@ -200,6 +206,7 @@ python -m gateway.register_zedboard --device-file zedboard_device.json
 - UART→HTTP gateway (`gateway/uart_gateway.py`) and device emulator (`gateway/device_emulator.py`),
   tested end to end with the emulator over an in-process pipe.
 - Registration tool for the board as a `ZEDBOARD_PROTOTYPE` device (`gateway/register_zedboard.py`).
+- Operator replay test in the gateway (docs/PROTOCOL.md 7.6).
 
 **In progress**
 - Caliptra-derived SHA-512/384 hash accelerator in the FPGA fabric (not a full Caliptra RoT).

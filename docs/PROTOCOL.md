@@ -422,3 +422,23 @@ device → gateway, `<` is gateway → device.
 
 The last READING is an exact resend of seq 2: the gateway forwards it, the server
 rejects and logs it, and the device is told why (and logs in again, per 7.3).
+
+### 7.6 Operator replay test (gateway only; not a UART message)
+
+To demonstrate replay protection on real-board traffic, the gateway keeps a copy of the
+last READING it forwarded in the current session and can re-send it to the server
+**unchanged** (same body, same signature, same session token):
+
+- `r` + Enter in the gateway console, or `--replay-after N` (once, right after the Nth
+  ACKed reading). The device emulator's in-process mode takes `--replay-after N` too.
+- The gateway does not sign or modify anything; it only re-sends bytes it already forwarded.
+- Nothing is sent to the device: the replay runs between requests, so the device's
+  one-request-in-flight rule (7.3) is not affected.
+- Expected result: the server rejects it with `ERR_SEQUENCE_REPLAYED` (409) and records a
+  `TELEMETRY_REJECTED_REPLAY` event (CRITICAL), which appears in the dashboard's security
+  event log. The server cannot tell an operator test from an attacker's replay: that is the
+  point of the test.
+- The gateway logs every step with the prefix `OPERATOR REPLAY TEST`, including the
+  outcome; a replay that the server *accepted* is logged as an error.
+- A HELLO (new session) or a serial reconnect forgets the stored reading; a replay request
+  with nothing stored is logged as "nothing to replay" and sends nothing.

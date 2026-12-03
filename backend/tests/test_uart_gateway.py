@@ -245,3 +245,112 @@ def test_item13_registration_rejects_bad_files(tmp_path, field, value):
 def test_item13_example_device_file_cannot_be_registered_as_is():
     with pytest.raises(register_zedboard.RegistrationError, match="invalid device file"):
         register_zedboard.load_device_file(REPO / "gateway" / "zedboard_device.example.json")
+
+
+# ------------------------------------------------------------------ item 14: operator replay test
+
+class _RecordingHttp:
+    """Wraps the TestClient and records every POST the gateway makes (path, body, token)."""
+
+    def __init__(self):
+        self.client = TestClient(app)
+        self.posts = []
+
+    def post(self, url, json=None, headers=None):
+        self.posts.append((url, json, (headers or {}).get("X-Device-Session-Token")))
+        return self.client.post(url, json=json, headers=headers)
+
+
+def _wait_for(pred, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if pred():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def test_item14_operator_replay_rejected_by_server_and_logged():
+    http = _RecordingHttp()
+    with chain(gateway=Gateway(http, "")) as (emu, gw, dev_end, gw_end, cap):
+        emu.login()
+        assert emu.send_reading(2508) == {"type": "ACK", "seq": 1}
+        received_before = len(emu.received_lines)
+        gw.request_replay()  # what typing "r" + Enter in the gateway console does
+        assert _wait_for(lambda: any("OPERATOR REPLAY TEST" in l and "ERR_SEQUENCE_REPLAYED" in l
+                                     for l in cap.lines))
+        # Nothing was written to the device for the replay: the next reading is still ACKed.
+        assert emu.send_reading(2509) == {"type": "ACK", "seq": 2}
+        assert len(emu.received_lines) == received_before + 1
+    readings = [p for p in http.posts if p[0].endswith("/api/sensor/readings")]
+    assert len(readings) == 3
+    original, replay = readings[0], readings[1]
+    assert replay == original  # identical body (same signature) and same token: nothing re-signed
+    replay_lines = [l for l in cap.lines if "OPERATOR REPLAY TEST" in l]
+    assert any("seq 1" in l for l in replay_lines)
+    assert any("rejected as expected" in l for l in replay_lines)
+    assert not any(re.search(r"dauth_[A-Za-z0-9_-]{13,}", l) for l in cap.lines)
+    events = _events()
+    assert any(e["event_type"] == "TELEMETRY_REJECTED_REPLAY" and e["reason_code"] == "ERR_SEQUENCE_REPLAYED"
+               and e["details"].get("seq") == 1 for e in events)
+    assert gw.last_replay_result == "ERR_SEQUENCE_REPLAYED"
+
+
+def test_item14_replay_after_n_acks_runs_once():
+    http = _RecordingHttp()
+    with chain(gateway=Gateway(http, "", replay_after=2)) as (emu, gw, dev_end, gw_end, cap):
+        results = emu.run([2400, 2401, 2402])
+        assert results == [{"type": "ACK", "seq": 1}, {"type": "ACK", "seq": 2}, {"type": "ACK", "seq": 3}]
+        assert _wait_for(lambda: gw.last_replay_result is not None)
+    readings = [p for p in http.posts if p[0].endswith("/api/sensor/readings")]
+    assert [p[1]["seq"] for p in readings] == [1, 2, 2, 3]  # one replay of seq 2, right after its ACK
+    assert readings[2] == readings[1]
+    assert gw.last_replay_result == "ERR_SEQUENCE_REPLAYED"
+    assert sum("OPERATOR REPLAY TEST: re-sending" in l for l in cap.lines) == 1
+
+
+def test_item14_replay_with_nothing_forwarded_sends_nothing():
+    http = _RecordingHttp()
+    with chain(gateway=Gateway(http, "")) as (emu, gw, dev_end, gw_end, cap):
+        emu.login()
+        gw.request_replay()
+        assert _wait_for(lambda: any("OPERATOR REPLAY TEST" in l and "nothing to replay" in l for l in cap.lines))
+    assert not any(p[0].endswith("/api/sensor/readings") for p in http.posts)
+    assert gw.last_replay_result is None
+
+
+def test_item14_new_session_forgets_last_reading():
+    http = _RecordingHttp()
+    with chain(gateway=Gateway(http, "")) as (emu, gw, dev_end, gw_end, cap):
+        emu.login()
+        assert emu.send_reading(2508)["type"] == "ACK"
+        emu.login()  # HELLO: gateway drops the old session and its stored reading
+        gw.request_replay()
+        assert _wait_for(lambda: any("nothing to replay" in l for l in cap.lines))
+    assert sum(p[0].endswith("/api/sensor/readings") for p in http.posts) == 1
+
+
+def test_item14_console_commands():
+    import io
+    from gateway.uart_gateway import console_loop
+
+    class _Gw:
+        requests = 0
+
+        def request_replay(self):
+            self.requests += 1
+
+    out = io.StringIO()
+    gw = _Gw()
+    console_loop(gw, io.StringIO("r\n\nhelp\nR\nx\n"), out)
+    assert gw.requests == 2
+    assert "r + Enter" in out.getvalue()
+
+
+def test_item14_gateway_still_never_signs():
+    import gateway.uart_gateway as mod
+    src = (REPO / "gateway" / "uart_gateway.py").read_text(encoding="utf-8")
+    for forbidden in ("sign_evidence", "sign_telemetry", "Ed25519PrivateKey", "private_key", "seed",
+                      "app.crypto", "cryptography"):
+        assert forbidden not in src
+    assert not any(name.startswith("sign") for name in dir(mod.Gateway))

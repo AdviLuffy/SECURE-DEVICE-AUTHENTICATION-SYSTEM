@@ -8,6 +8,8 @@ errors.
 
 Run the whole chain in one process (no board, no COM port, no pyserial needed):
     python -m gateway.device_emulator --backend http://127.0.0.1:8000 --readings 3
+Same, plus one operator replay test right after the 2nd ACK:
+    python -m gateway.device_emulator --backend http://127.0.0.1:8000 --readings 3 --replay-after 2
 Talk to a gateway over a (virtual) serial port instead (needs pyserial):
     python -m gateway.device_emulator --port COM6 --readings 3
 """
@@ -162,7 +164,12 @@ def main() -> None:  # pragma: no cover
     group.add_argument("--backend", help="run gateway + emulator in-process over a pipe against this server")
     group.add_argument("--port", help="talk to a gateway over this serial port (needs pyserial)")
     ap.add_argument("--readings", type=int, default=3)
+    ap.add_argument("--replay-after", type=int, metavar="N",
+                    help="with --backend: the in-process gateway runs one OPERATOR REPLAY TEST "
+                         "right after the Nth ACK")
     args = ap.parse_args()
+    if args.replay_after is not None and (args.port or args.replay_after < 1):
+        ap.error("--replay-after needs --backend and N >= 1 (with --port, use the gateway's own option)")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
 
     temps = [2400 + 7 * i for i in range(args.readings)]
@@ -178,7 +185,7 @@ def main() -> None:  # pragma: no cover
     dev_end, gw_end = pipe_pair()
     stop = threading.Event()
     with make_http_client() as http:
-        gw = Gateway(http, args.backend)
+        gw = Gateway(http, args.backend, replay_after=args.replay_after)
         t = threading.Thread(target=gw.serve, args=(gw_end, stop), daemon=True)
         t.start()
         emu = DeviceEmulator(dev_end)
@@ -186,6 +193,11 @@ def main() -> None:  # pragma: no cover
         try:
             for line in emu.run(temps):
                 print(line)
+            if args.replay_after is not None:
+                deadline = time.monotonic() + 10
+                while gw.last_replay_result is None and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                print({"operator_replay_test": gw.last_replay_result})
         finally:
             stop.set()
             t.join(timeout=2)
