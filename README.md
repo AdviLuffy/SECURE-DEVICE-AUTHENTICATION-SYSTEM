@@ -116,7 +116,7 @@ The Command Center will be available at `http://localhost:5173`.
 
 ## 5. Automated Tests
 
-The backend test suite (218 tests at the time of writing) runs against a temporary database, so it never touches `backend/secure_auth.db`:
+The backend test suite (227 tests at the time of writing) runs against a temporary database, so it never touches `backend/secure_auth.db`:
 
 ```bash
 cd backend
@@ -193,6 +193,23 @@ python -m gateway.uart_gateway --port COM5 --backend http://127.0.0.1:8000 --log
 # gateway log as "OPERATOR REPLAY TEST". Without the board:
 python -m gateway.device_emulator --backend http://127.0.0.1:8000 --readings 3 --replay-after 2
 
+# Operator tamper test: t + Enter in the gateway console (or --tamper-after N) alters the
+# next reading by +10.00 C without re-signing; expect ERR_INVALID_TELEMETRY_SIGNATURE.
+python -m gateway.device_emulator --backend http://127.0.0.1:8000 --readings 3 --tamper-after 1
+
+# Impostor: claims a device_id but signs with a freshly generated random key; expect the
+# login to be rejected (ERR_INVALID_SIGNATURE, or ERR_UNKNOWN_DEVICE if the id is not registered).
+python -m gateway.device_emulator --backend http://127.0.0.1:8000 --impostor --device-id ZED-PROTO-001
+
+# Unauthenticated client: one well-formed reading with no session token; expect 401 and
+# ERR_MISSING_SESSION_TOKEN.
+python scripts/demo_unauthenticated_post.py --backend http://127.0.0.1:8000
+```
+
+The full presentation sequence (which window, which command, expected result) is in
+[`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md).
+
+```bash
 # Register the real board as ZEDBOARD_PROTOTYPE. Copy gateway/zedboard_device.example.json,
 # fill in the public key and the expected SHA-384 measurement printed by the firmware,
 # set ADMIN_API_KEY in the environment, then:
@@ -206,7 +223,8 @@ python -m gateway.register_zedboard --device-file zedboard_device.json
 - UART→HTTP gateway (`gateway/uart_gateway.py`) and device emulator (`gateway/device_emulator.py`),
   tested end to end with the emulator over an in-process pipe.
 - Registration tool for the board as a `ZEDBOARD_PROTOTYPE` device (`gateway/register_zedboard.py`).
-- Operator replay test in the gateway (docs/PROTOCOL.md 7.6).
+- Operator replay and tamper tests in the gateway (docs/PROTOCOL.md 7.6, 7.7); impostor mode in
+  the device emulator; `scripts/demo_unauthenticated_post.py`; demo sequence in `docs/DEMO_SCRIPT.md`.
 
 **In progress**
 - Caliptra-derived SHA-512/384 hash accelerator in the FPGA fabric (not a full Caliptra RoT).

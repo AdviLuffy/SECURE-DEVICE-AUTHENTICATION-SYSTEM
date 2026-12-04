@@ -48,6 +48,7 @@ def test_item5_sources_parse_with_minimum_supported_grammar():
     sources = [p for d in ("app", "tests") for p in (BACKEND / d).rglob("*.py")]
     sources += list((REPO / "simulator").rglob("*.py"))
     sources += list((REPO / "gateway").rglob("*.py"))
+    sources += list((REPO / "scripts").rglob("*.py"))
     errors = []
     for path in sources:
         try:

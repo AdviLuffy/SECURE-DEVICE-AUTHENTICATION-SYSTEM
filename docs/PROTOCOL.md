@@ -442,3 +442,22 @@ last READING it forwarded in the current session and can re-send it to the serve
   outcome; a replay that the server *accepted* is logged as an error.
 - A HELLO (new session) or a serial reconnect forgets the stored reading; a replay request
   with nothing stored is logged as "nothing to replay" and sends nothing.
+
+### 7.7 Operator tamper test (gateway only; not a UART message)
+
+Demonstrates that a gateway (or anything else on the path) cannot change a reading
+without the server noticing:
+
+- `t` + Enter in the gateway console, or `--tamper-after N` (alters the reading that
+  follows the Nth ACK). The device emulator's in-process mode takes `--tamper-after N` too.
+- The gateway takes the **next** READING from the device, adds +1000 to
+  `temperature_centi_c` (+10.00 C, e.g. 25.08 C → 35.08 C; −1000 instead if +1000 would
+  leave the accepted range) and forwards it with the device's original signature. It does
+  **not** re-sign: it holds no key and cannot sign.
+- Expected result: `ERR_INVALID_TELEMETRY_SIGNATURE` (401), event
+  `TELEMETRY_REJECTED_SIGNATURE` (CRITICAL); nothing is stored. The signature is checked
+  before `seq`, so the rejected reading does not consume its `seq`.
+- The device gets the normal `ERROR` for its READING and continues: this code is not in
+  the re-login list (7.3), so its next READING (next `seq`) is accepted.
+- Logged with the prefix `OPERATOR TAMPER TEST`, including before/after values and the
+  server's answer; a tampered reading that the server *accepted* is logged as an error.

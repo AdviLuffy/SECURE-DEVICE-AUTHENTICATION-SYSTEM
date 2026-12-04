@@ -12,6 +12,9 @@ Same, plus one operator replay test right after the 2nd ACK:
     python -m gateway.device_emulator --backend http://127.0.0.1:8000 --readings 3 --replay-after 2
 Talk to a gateway over a (virtual) serial port instead (needs pyserial):
     python -m gateway.device_emulator --port COM6 --readings 3
+Impostor (claims a registered device_id but signs with a freshly generated random key;
+login must be rejected; nothing is registered or changed):
+    python -m gateway.device_emulator --backend http://127.0.0.1:8000 --impostor --device-id ZED-PROTO-001
 """
 
 import argparse
@@ -52,10 +55,19 @@ class ReplyTimeout(Exception):
 
 class DeviceEmulator:
     def __init__(self, port, device_id: str = DEMO_DEVICE_ID, seed_hex: str = DEMO_SEED_HEX,
-                 firmware_input: str = DEMO_FIRMWARE_INPUT, reply_timeout: float = REPLY_TIMEOUT_S):
+                 firmware_input: str = DEMO_FIRMWARE_INPUT, reply_timeout: float = REPLY_TIMEOUT_S,
+                 impostor: bool = False):
         self.port = port
         self.device_id = device_id
-        self._key = ed25519.Ed25519PrivateKey.from_private_bytes(bytes.fromhex(seed_hex))
+        self.impostor = impostor
+        if impostor:
+            # Fresh random key, generated here and never stored: it is not the key the
+            # server has registered for device_id, so the evidence signature must fail.
+            self._key = ed25519.Ed25519PrivateKey.generate()
+            self.label = "IMPOSTOR"
+        else:
+            self._key = ed25519.Ed25519PrivateKey.from_private_bytes(bytes.fromhex(seed_hex))
+            self.label = "Simulated"
         self.measurement = hashlib.sha384(firmware_input.encode("ascii")).hexdigest()
         self.reply_timeout = reply_timeout
         self.session_id: Optional[str] = None
@@ -158,26 +170,53 @@ class DeviceEmulator:
         return results
 
 
+def impostor_report(emu: DeviceEmulator, reply: dict) -> list:
+    """Human-readable result of an impostor login, every line labelled IMPOSTOR."""
+    pub = emu._key.public_key().public_bytes_raw().hex()
+    lines = [
+        "IMPOSTOR: claimed device_id %s" % emu.device_id,
+        "IMPOSTOR: signing with a freshly generated random key (public key %s...), not the registered one"
+        % pub[:16],
+    ]
+    if reply.get("type") == "SESSION":
+        lines.append("IMPOSTOR: UNEXPECTED: login ACCEPTED (session %s)" % reply.get("session_id"))
+    else:
+        lines.append("IMPOSTOR: login rejected: %s for %s" % (reply.get("code"), reply.get("for")))
+    return lines
+
+
 def main() -> None:  # pragma: no cover
     ap = argparse.ArgumentParser(description="UART_V1 device emulator (demo key; Simulated).")
     group = ap.add_mutually_exclusive_group(required=True)
     group.add_argument("--backend", help="run gateway + emulator in-process over a pipe against this server")
     group.add_argument("--port", help="talk to a gateway over this serial port (needs pyserial)")
     ap.add_argument("--readings", type=int, default=3)
+    ap.add_argument("--device-id", default=DEMO_DEVICE_ID, help="device_id to claim (default: the demo device)")
+    ap.add_argument("--impostor", action="store_true",
+                    help="IMPOSTOR: sign with a freshly generated random key; only attempts login")
+    ap.add_argument("--tamper-after", type=int, metavar="N",
+                    help="with --backend: the in-process gateway alters the reading after the Nth ACK "
+                         "by +10.00 C (OPERATOR TAMPER TEST)")
     ap.add_argument("--replay-after", type=int, metavar="N",
                     help="with --backend: the in-process gateway runs one OPERATOR REPLAY TEST "
                          "right after the Nth ACK")
     args = ap.parse_args()
-    if args.replay_after is not None and (args.port or args.replay_after < 1):
-        ap.error("--replay-after needs --backend and N >= 1 (with --port, use the gateway's own option)")
+    for name in ("replay_after", "tamper_after"):
+        value = getattr(args, name)
+        if value is not None and (args.port or value < 1):
+            ap.error("--%s needs --backend and N >= 1 (with --port, use the gateway's own option)"
+                     % name.replace("_", "-"))
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
 
     temps = [2400 + 7 * i for i in range(args.readings)]
     if args.port:
         from gateway.transport import open_serial
         port = open_serial(args.port)
-        emu = DeviceEmulator(port)
-        print(json.dumps(emu.run(temps), indent=1))
+        emu = DeviceEmulator(port, device_id=args.device_id, impostor=args.impostor)
+        if args.impostor:
+            print("\n".join(impostor_report(emu, emu.login())))
+        else:
+            print(json.dumps(emu.run(temps), indent=1))
         return
 
     from gateway.transport import pipe_pair
@@ -185,12 +224,16 @@ def main() -> None:  # pragma: no cover
     dev_end, gw_end = pipe_pair()
     stop = threading.Event()
     with make_http_client() as http:
-        gw = Gateway(http, args.backend, replay_after=args.replay_after)
+        gw = Gateway(http, args.backend, replay_after=args.replay_after, tamper_after=args.tamper_after)
         t = threading.Thread(target=gw.serve, args=(gw_end, stop), daemon=True)
         t.start()
-        emu = DeviceEmulator(dev_end)
-        emu.debug("emulator boot (Simulated device, demo key)")
+        emu = DeviceEmulator(dev_end, device_id=args.device_id, impostor=args.impostor)
         try:
+            if args.impostor:
+                emu.debug("emulator boot (IMPOSTOR: random key)")
+                print("\n".join(impostor_report(emu, emu.login())))
+                return
+            emu.debug("emulator boot (Simulated device, demo key)")
             for line in emu.run(temps):
                 print(line)
             if args.replay_after is not None:

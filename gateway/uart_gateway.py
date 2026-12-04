@@ -10,6 +10,10 @@ Usage (real port; needs pyserial):
 Operator replay test (docs/PROTOCOL.md 7.6): type "r" + Enter in the gateway console, or
 pass --replay-after N, to re-send the last forwarded READING unchanged. The server must
 reject it with ERR_SEQUENCE_REPLAYED; the gateway logs it as "OPERATOR REPLAY TEST".
+
+Operator tamper test (docs/PROTOCOL.md 7.7): type "t" + Enter, or pass --tamper-after N,
+to add +10.00 C to the NEXT reading from the device without re-signing it. The server
+must reject it with ERR_INVALID_TELEMETRY_SIGNATURE; logged as "OPERATOR TAMPER TEST".
 """
 
 import argparse
@@ -27,6 +31,8 @@ MAX_LINE_BYTES = 640           # including the trailing "\n"
 LINE_TIMEOUT_S = 2.0           # a line must complete within this time of its first byte
 HTTP_TIMEOUT_S = 5.0
 RECONNECT_DELAY_S = 2.0
+TAMPER_DELTA_CENTI = 1000      # operator tamper test: +10.00 C
+TEMP_CENTI_MAX = 15000         # server's accepted range (keeps the tampered value well-formed)
 PROTO = "UART_V1"
 
 _REASON_RE = re.compile(r"\b(ERR_[A-Z_]+)\b")
@@ -93,9 +99,10 @@ class Gateway:
     """Protocol logic for one serial port (one device). Thread-confined: use from one thread."""
 
     def __init__(self, http: httpx.Client, base_url: str = "", logger: Optional[logging.Logger] = None,
-                 replay_after: Optional[int] = None):
+                 replay_after: Optional[int] = None, tamper_after: Optional[int] = None):
         """`http` should be created with timeout=HTTP_TIMEOUT_S (see make_http_client).
-        `replay_after=N`: run one operator replay test right after the Nth ACKed reading."""
+        `replay_after=N`: run one operator replay test right after the Nth ACKed reading.
+        `tamper_after=N`: tamper with the reading that follows the Nth ACKed reading."""
         self.http = http
         self.base_url = base_url.rstrip("/")
         self.log = logger or log
@@ -108,6 +115,10 @@ class Gateway:
         self.replay_after = replay_after
         self._acks = 0
         self.last_replay_result: Optional[str] = None
+        # Operator tamper test (docs/PROTOCOL.md 7.7): alters the NEXT device reading.
+        self._tamper_armed = threading.Event()  # set from the console thread
+        self.tamper_after = tamper_after
+        self.last_tamper_result: Optional[str] = None
 
     # -- session state -----------------------------------------------------------------
     def reset_session(self, reason: str) -> None:
@@ -210,20 +221,67 @@ class Gateway:
     def _reading(self, body: dict) -> str:
         seq = body.get("seq") if isinstance(body.get("seq"), int) and not isinstance(body.get("seq"), bool) else 0
         token = self._token
+        tampered = False
+        if self._tamper_armed.is_set():
+            self._tamper_armed.clear()
+            body, tampered = self._apply_tamper(body, seq)
         self._last_reading = copy.deepcopy(body)
         resp, err = self._post("/api/sensor/readings", body, token=token)
         if err:
-            return error_line("READING", err, seq)
-        if resp.status_code == 200:
+            result, reply = err, error_line("READING", err, seq)
+        elif resp.status_code == 200:
             self._acks += 1
             if self.replay_after is not None and self._acks == self.replay_after:
                 self._replay_requested.set()  # runs after the ACK has been written
-            return _line(type="ACK", seq=seq)
-        if resp.status_code == 401 and token is None:
+            if self.tamper_after is not None and self._acks == self.tamper_after:
+                self._tamper_armed.set()      # applies to the device's next reading
+            result, reply = "ACCEPTED", _line(type="ACK", seq=seq)
+        elif resp.status_code == 401 and token is None:
             # Forwarded without a token (no login yet, or gateway restarted): the server
             # rejected and logged it; tell the device which rule applies.
-            return error_line("READING", "ERR_MISSING_SESSION_TOKEN", seq)
-        return error_line("READING", self._reason(resp), seq)
+            result = "ERR_MISSING_SESSION_TOKEN"
+            reply = error_line("READING", result, seq)
+        else:
+            result = self._reason(resp)
+            reply = error_line("READING", result, seq)
+        if tampered:
+            self._log_tamper_result(result)
+        return reply
+
+    # -- operator tamper test -----------------------------------------------------------
+    def request_tamper(self) -> None:
+        """Thread-safe: alter the NEXT reading from the device (once)."""
+        self._tamper_armed.set()
+        self.log.warning("OPERATOR TAMPER TEST: armed; the next READING from the device will be "
+                         "altered by +%.2f C before forwarding", TAMPER_DELTA_CENTI / 100)
+
+    def _apply_tamper(self, body: dict, seq: int):
+        """Change temperature_centi_c WITHOUT re-signing (the gateway holds no key)."""
+        before = body.get("temperature_centi_c")
+        if not isinstance(before, int) or isinstance(before, bool):
+            self.log.warning("OPERATOR TAMPER TEST: READING seq %s has no integer temperature_centi_c; "
+                             "forwarded unchanged", seq)
+            return body, False
+        after = before + TAMPER_DELTA_CENTI
+        if after > TEMP_CENTI_MAX:  # stay inside the accepted range so the body is still well-formed
+            after = before - TAMPER_DELTA_CENTI
+        altered = dict(body)
+        altered["temperature_centi_c"] = after
+        self.log.warning("OPERATOR TAMPER TEST: READING seq %s temperature_centi_c %d -> %d "
+                         "(%.2f C -> %.2f C); signature left as the device made it (NOT re-signed; "
+                         "the gateway cannot sign)", seq, before, after, before / 100, after / 100)
+        return altered, True
+
+    def _log_tamper_result(self, result: str) -> None:
+        self.last_tamper_result = result
+        if result == "ERR_INVALID_TELEMETRY_SIGNATURE":
+            self.log.warning("OPERATOR TAMPER TEST: server answered %s: rejected as expected; "
+                             "the device gets the ERROR and continues", result)
+        elif result == "ACCEPTED":
+            self.log.error("OPERATOR TAMPER TEST: UNEXPECTED: server ACCEPTED the tampered reading")
+        else:
+            self.log.warning("OPERATOR TAMPER TEST: rejected with %s (expected ERR_INVALID_TELEMETRY_SIGNATURE)",
+                             result)
 
     # -- operator replay test ----------------------------------------------------------
     def request_replay(self) -> None:
@@ -284,11 +342,12 @@ class Gateway:
                 self.operator_replay()
 
 
-CONSOLE_HELP = "gateway console: type r + Enter to run an OPERATOR REPLAY TEST (re-send the last READING)"
+CONSOLE_HELP = ("gateway console: r + Enter = OPERATOR REPLAY TEST (re-send the last READING); "
+                "t + Enter = OPERATOR TAMPER TEST (alter the next READING by +10.00 C, not re-signed)")
 
 
 def console_loop(gw: "Gateway", stream=None, out=None) -> None:
-    """Operator console on stdin: "r" + Enter requests one replay test."""
+    """Operator console on stdin: "r" + Enter requests a replay test, "t" + Enter a tamper test."""
     import sys
     stream = stream or sys.stdin
     out = out or sys.stdout
@@ -297,6 +356,8 @@ def console_loop(gw: "Gateway", stream=None, out=None) -> None:
         cmd = raw.strip().lower()
         if cmd == "r":
             gw.request_replay()
+        elif cmd == "t":
+            gw.request_tamper()
         elif cmd:
             print(CONSOLE_HELP, file=out, flush=True)
 
@@ -306,13 +367,14 @@ def make_http_client() -> httpx.Client:
 
 
 def run_serial(port_name: str, backend: str, stop: Optional[threading.Event] = None,
-               replay_after: Optional[int] = None, console: bool = True) -> None:  # pragma: no cover
+               replay_after: Optional[int] = None, console: bool = True,
+               tamper_after: Optional[int] = None) -> None:  # pragma: no cover
     """Real-port loop with reconnect: on any port error, wait 2 s and reopen.
     A reopened port starts with no session (the device may have rebooted)."""
     from gateway.transport import open_serial
     stop = stop or threading.Event()
     with make_http_client() as http:
-        gw = Gateway(http, backend, replay_after=replay_after)
+        gw = Gateway(http, backend, replay_after=replay_after, tamper_after=tamper_after)
         if console:
             threading.Thread(target=console_loop, args=(gw,), daemon=True).start()
         while not stop.is_set():
@@ -345,14 +407,18 @@ def main() -> None:  # pragma: no cover
     ap.add_argument("--log", default="gateway.log", help="log file (every exchange; token never logged)")
     ap.add_argument("--replay-after", type=int, metavar="N",
                     help="OPERATOR REPLAY TEST: re-send the Nth ACKed reading once, right after its ACK")
+    ap.add_argument("--tamper-after", type=int, metavar="N",
+                    help="OPERATOR TAMPER TEST: alter the reading after the Nth ACK by +10.00 C (not re-signed)")
     ap.add_argument("--no-console", action="store_true", help="do not read operator commands from stdin")
     args = ap.parse_args()
-    if args.replay_after is not None and args.replay_after < 1:
-        ap.error("--replay-after must be >= 1")
+    for name in ("replay_after", "tamper_after"):
+        if getattr(args, name) is not None and getattr(args, name) < 1:
+            ap.error("--%s must be >= 1" % name.replace("_", "-"))
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
                         handlers=[logging.FileHandler(args.log), logging.StreamHandler()])
     try:
-        run_serial(args.port, args.backend, replay_after=args.replay_after, console=not args.no_console)
+        run_serial(args.port, args.backend, replay_after=args.replay_after, console=not args.no_console,
+                   tamper_after=args.tamper_after)
     except KeyboardInterrupt:
         pass
 

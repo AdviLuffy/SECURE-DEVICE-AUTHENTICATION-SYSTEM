@@ -354,3 +354,159 @@ def test_item14_gateway_still_never_signs():
                       "app.crypto", "cryptography"):
         assert forbidden not in src
     assert not any(name.startswith("sign") for name in dir(mod.Gateway))
+
+
+# ------------------------------------------------------------------ item 15: demo attack tools
+
+def _sent_readings(emu):
+    return [json.loads(l) for l in emu.sent_lines if l.startswith('{"type":"READING"')]
+
+
+def test_item15_operator_tamper_rejected_and_device_continues():
+    http = _RecordingHttp()
+    with chain(gateway=Gateway(http, "")) as (emu, gw, dev_end, gw_end, cap):
+        emu.login()
+        assert emu.send_reading(2508) == {"type": "ACK", "seq": 1}
+        gw.request_tamper()  # what typing "t" + Enter in the gateway console does
+        reply = emu.send_reading(2508)
+        assert reply == {"type": "ERROR", "for": "READING", "code": "ERR_INVALID_TELEMETRY_SIGNATURE", "seq": 2}
+        assert emu.send_reading(2510) == {"type": "ACK", "seq": 3}  # device carries on normally
+    device_sent = _sent_readings(emu)[1]
+    forwarded = [p[1] for p in http.posts if p[0].endswith("/api/sensor/readings")]
+    assert len(forwarded) == 3
+    tampered = forwarded[1]
+    assert device_sent["temperature_centi_c"] == 2508 and tampered["temperature_centi_c"] == 3508
+    assert tampered["signature"] == device_sent["signature"]  # NOT re-signed
+    assert {k: v for k, v in tampered.items() if k != "temperature_centi_c"} == \
+           {k: v for k, v in device_sent.items() if k not in ("type", "temperature_centi_c")}
+    assert forwarded[2]["temperature_centi_c"] == 2510  # only one reading was tampered with
+    lines = [l for l in cap.lines if "OPERATOR TAMPER TEST" in l]
+    assert any("2508 -> 3508" in l and "25.08 C -> 35.08 C" in l and "seq 2" in l for l in lines)
+    assert any("rejected as expected" in l and "ERR_INVALID_TELEMETRY_SIGNATURE" in l for l in lines)
+    assert any(e["event_type"] == "TELEMETRY_REJECTED_SIGNATURE" and e["details"].get("seq") == 2
+               for e in _events())
+    stored = api.get("/api/sensor/readings", params={"limit": 50}, headers=ADMIN).json()
+    assert not any(r.get("temperature_centi_c") == 3508 for r in stored)
+    assert gw.last_tamper_result == "ERR_INVALID_TELEMETRY_SIGNATURE"
+
+
+def test_item15_tamper_after_n_acks_tampers_exactly_one_reading():
+    http = _RecordingHttp()
+    with chain(gateway=Gateway(http, "", tamper_after=1)) as (emu, gw, *_):
+        results = emu.run([2508, 2600, 2700])
+    assert results == [{"type": "ACK", "seq": 1},
+                       {"type": "ERROR", "for": "READING", "code": "ERR_INVALID_TELEMETRY_SIGNATURE", "seq": 2},
+                       {"type": "ACK", "seq": 3}]
+    temps = [p[1]["temperature_centi_c"] for p in http.posts if p[0].endswith("/api/sensor/readings")]
+    assert temps == [2508, 3600, 2700]
+
+
+def test_item15_console_tamper_command():
+    import io
+    from gateway.uart_gateway import console_loop
+
+    class _Gw:
+        replays = tampers = 0
+
+        def request_replay(self):
+            self.replays += 1
+
+        def request_tamper(self):
+            self.tampers += 1
+
+    gw = _Gw()
+    out = io.StringIO()
+    console_loop(gw, io.StringIO("t\nT\nr\n"), out)
+    assert (gw.tampers, gw.replays) == (2, 1)
+    assert "t + Enter" in out.getvalue()
+
+
+def test_item15_gateway_still_never_signs():
+    src = (REPO / "gateway" / "uart_gateway.py").read_text(encoding="utf-8")
+    for forbidden in ("sign_evidence", "sign_telemetry", "Ed25519PrivateKey", "private_key", "seed",
+                      "app.crypto", "cryptography"):
+        assert forbidden not in src
+
+
+def _register_test_device(device_id):
+    from app.crypto import generate_key_pair, public_key_to_hex
+    _, pub = generate_key_pair()
+    r = api.post("/api/devices/register", headers=ADMIN, json={
+        "device_id": device_id, "name": "ZedBoard test (impostor target)",
+        "public_key_hex": public_key_to_hex(pub), "expected_firmware_hash": "ab" * 48,
+        "hardware_type": "ZEDBOARD_PROTOTYPE"})
+    assert r.status_code == 200, r.text
+    return next(d for d in api.get("/api/devices").json() if d["device_id"] == device_id)
+
+
+def test_item15_impostor_login_rejected_and_registration_untouched():
+    from gateway.device_emulator import DEMO_SEED_HEX, impostor_report
+    before = _register_test_device("ZED-PROTO-IMP-T1")
+    with chain() as (emu, gw, dev_end, *_):
+        imp = DeviceEmulator(dev_end, device_id="ZED-PROTO-IMP-T1", impostor=True, reply_timeout=10)
+        assert imp.label == "IMPOSTOR"
+        reply = imp.login()
+        assert reply == {"type": "ERROR", "for": "EVIDENCE", "code": "ERR_INVALID_SIGNATURE", "seq": 0}
+        assert imp.session_id is None and not gw.has_session
+        report = impostor_report(imp, reply)
+    after = next(d for d in api.get("/api/devices").json() if d["device_id"] == "ZED-PROTO-IMP-T1")
+    assert after == before  # key, status, firmware policy, last_authenticated_at unchanged
+    assert all(l.startswith("IMPOSTOR") for l in report)
+    assert any("ERR_INVALID_SIGNATURE" in l and "rejected" in l for l in report)
+    assert any(e["event_type"] == "VERIFY_FAILED_SIGNATURE" and e["device_id"] == "ZED-PROTO-IMP-T1"
+               for e in _events())
+    demo_pub = DeviceEmulator(None)._key.public_key().public_bytes_raw()
+    assert imp._key.public_key().public_bytes_raw() != demo_pub
+    assert bytes.fromhex(DEMO_SEED_HEX) not in (imp._key.private_bytes_raw(),)
+
+
+def test_item15_impostor_keys_are_fresh_and_unregistered_id_rejected():
+    a, b = DeviceEmulator(None, impostor=True), DeviceEmulator(None, impostor=True)
+    assert a._key.public_key().public_bytes_raw() != b._key.public_key().public_bytes_raw()
+    with chain() as (emu, gw, dev_end, *_):
+        imp = DeviceEmulator(dev_end, device_id="ZED-PROTO-NOT-REGISTERED", impostor=True, reply_timeout=10)
+        assert imp.login() == {"type": "ERROR", "for": "HELLO", "code": "ERR_UNKNOWN_DEVICE", "seq": 0}
+
+
+def _load_unauth_script():
+    import importlib.util
+    path = REPO / "scripts" / "demo_unauthenticated_post.py"
+    spec = importlib.util.spec_from_file_location("demo_unauthenticated_post", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_item15_unauthenticated_post_script_rejected_with_reason():
+    mod = _load_unauth_script()
+    body = mod.build_reading("SIM-DEV-ZED-001")
+    assert set(body) == {"device_id", "protocol_version", "session_id", "seq", "timestamp",
+                         "temperature_centi_c", "signature"}
+    assert body["protocol_version"] == "SENSOR_V2" and len(body["signature"]) == 128
+    before = len(api.get("/api/sensor/readings", params={"limit": 500}, headers=ADMIN).json())
+    result = mod.post_unauthenticated(api, "", "SIM-DEV-ZED-001", admin_key=settings.admin_api_key)
+    assert result["status"] == 401  # not 422: the body is well-formed, only the token is missing
+    assert result["reason_code"] == "ERR_MISSING_SESSION_TOKEN"
+    assert result["reason_source"] == "server audit log"
+    after = len(api.get("/api/sensor/readings", params={"limit": 500}, headers=ADMIN).json())
+    assert after == before
+
+
+def test_item15_unauthenticated_post_script_without_admin_key_still_reports_status():
+    mod = _load_unauth_script()
+    result = mod.post_unauthenticated(api, "", "SIM-DEV-ZED-001", admin_key=None)
+    assert result["status"] == 401
+    assert result["reason_code"] in ("ERR_MISSING_SESSION_TOKEN", None)
+    lines = mod.format_result(result)
+    assert any("401" in l for l in lines)
+    assert settings.admin_api_key not in "\n".join(lines)
+
+
+def test_item15_impostor_does_not_disturb_the_real_devices_session():
+    with chain() as (emu, gw, *_):
+        emu.login()
+        assert emu.send_reading(2508) == {"type": "ACK", "seq": 1}
+        with chain() as (_, imp_gw, imp_dev_end, *__):  # attacker's own link and gateway
+            imp = DeviceEmulator(imp_dev_end, device_id=DEMO_DEVICE_ID, impostor=True, reply_timeout=10)
+            assert imp.login()["code"] == "ERR_INVALID_SIGNATURE"
+        assert emu.send_reading(2509) == {"type": "ACK", "seq": 2}  # real session still valid
