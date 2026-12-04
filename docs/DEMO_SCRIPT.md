@@ -1,135 +1,234 @@
 # Demo Script: Secure Device Authentication System
 
-This is the presentation sequence: one honest run, then six attacks, each rejected by the
-server with a specific reason code that also appears in the dashboard.
+This is the presentation sequence. One honest run with the real ZedBoard, then six
+attacks, each rejected by the server with a specific reason code, then the Security
+Events view as the summary.
+
+> **Status: Not yet run on board.** The board firmware (`m7b_auth` honest,
+> `m7e_malicious` +10 °C malicious build) is built and was tested on the PC: host-in-the-loop
+> rehearsals M7c/M7e against a scratch backend. It has **never run on the ZedBoard**. Every
+> board step below is marked **[board: not yet run]** and its expected output comes from
+> the runbook and the PC rehearsals. Keep this label until the board test is confirmed.
+
+**Sources:**
+
+- The board steps follow the firmware repository's runbook:
+  `C:\Caliptra_Research\CALIPTRA_SPRINT\M7_FIRMWARE\BOARD_DAY_RUNBOOK.md`.
+  - Its Stage 0: jumpers, BME280 wiring (3.3 V only), cables, JTAG check, COM port.
+  - Its Stage 1: M7a self-test.
+  - Its Rollback section.
+- The board is programmed with the xsdb scripts in `D:\vitis_ws\scripts\`. These are
+  byte-identical copies of the firmware repository's `scripts\` folder:
+  - `run_m7b_on_board.tcl`: honest build
+  - `run_m7e_on_board.tcl`: malicious build
+  - `run_on_board.tcl`: M7a self-test
+- Reason codes are defined in [`PROTOCOL.md`](PROTOCOL.md), sections 1, 6 and 7.
 
 **Be honest about what runs where:**
 
-- **Track A, without the board (works today).** The device is the *device emulator*,
-  which signs with the public demo key. The dashboard labels it **Simulated**.
-- **Track B, the real ZedBoard (Planned).** This needs the Cortex-A9 firmware that
-  implements UART_V1, AUTH_V2 and SENSOR_V2. That firmware is **Planned** and has not been
-  run against this server yet. The gateway commands below are ready for it, and the
-  dashboard labels the board **ZedBoard Prototype**.
-- Wherever this script says "Simulated", the server-side simulator or the emulator
-  signs with the demo key; no hardware is involved.
-- This prototype does not use TLS, a hardware root of trust, or hardware-protected
-  keys. Do not claim it does.
-
-Reason codes and messages are defined in [`PROTOCOL.md`](PROTOCOL.md) (sections 1, 6 and 7).
+- **Board** = the ZedBoard running `m7b_auth` / `m7e_malicious`, labelled **ZedBoard
+  Prototype** in the dashboard.
+  - The firmware measurement is computed by the Caliptra-derived SHA-384 accelerator in
+    the FPGA fabric. This is not a full Caliptra root of trust.
+  - The board signs with a **compiled-in demo Ed25519 key**, which is not secret. The
+    firmware itself prints `DEMO KEY ... NOT SECRET`.
+  - There is no hardware-protected key, no TLS, and no measured boot chain.
+- **Simulated** = the server-side simulator (dashboard buttons) or the device emulator
+  (`gateway.device_emulator`). Both use the public demo key; no hardware is involved.
+  These are the fallbacks if the board is not available.
+- **Gateway operator tests** (`r`, `t`): the gateway on the PC re-sends or alters
+  traffic. It never signs anything.
 
 ---
 
-## 0. Setup: four windows
+## 0. Setup
 
-All commands are for PowerShell, run from the repository root unless noted.
+### 0.1 Before the demo (once)
 
-| Window | Purpose | Start with |
+1. Runbook **Stage 0**: wiring, jumpers, cables, JTAG check, COM port (`COMx` below).
+2. Runbook **Stage 1**: M7a self-test. Go on only after `M7A RESULT: PASS`.
+3. Check the firmware files (runbook 0.1 and 2b):
+   ```powershell
+   Get-FileHash D:\vitis_ws\ws\m7b_auth\build\m7b_auth.elf, D:\vitis_ws\ws\m7e_malicious\build\m7e_malicious.elf | Format-Table Hash, Path
+   ```
+   | File | Expected SHA-256 |
+   |---|---|
+   | m7b_auth.elf | `1CFDFE4F4DAA2D2909A4CB168C119AD5FE5A26CB008895F9D0D5800CA134CF2A` |
+   | m7e_malicious.elf | `881F5DF9C15D668B8147BE034DBC399147AE0F34D9A6E87821A80AAAB80655AC` |
+4. `pyserial` is installed (the gateway needs it for the COM port): `pip install pyserial`.
+5. Optional: back up `backend\secure_auth.db`, with the backend stopped. The demo adds rows
+   to the real database (runbook, Rollback).
+
+### 0.2 Windows
+
+All commands are PowerShell, run from the repository root
+`D:\Projectsss\Mini Server\SECURE-DEVICE-AUTHENTICATION-SYSTEM` unless noted.
+
+| Window | Purpose | Start |
 |---|---|---|
-| **W1 BACKEND** | the server | `cd backend` then `python -m uvicorn app.main:app --host 127.0.0.1 --port 8000` |
-| **W2 DASHBOARD** | the web UI | `cd frontend` then `npm run dev`; open http://localhost:5173 in the browser and click **Enter Command Center** |
-| **W3 GATEWAY** | serial ↔ HTTP (Track B only) | `python -m gateway.uart_gateway --port COM5 --backend http://127.0.0.1:8000 --log gateway.log` (needs `pip install pyserial`; use the board's COM port) |
-| **W4 ATTACKER** | emulator, impostor, scripts | the repository root |
+| **W1 BACKEND** | the server | `& .\run_backend.bat`. Expected: `Uvicorn running on http://127.0.0.1:8000`, `Application startup complete.` |
+| **W2 DASHBOARD** | web UI | `& .\run_frontend.bat`, then open http://localhost:5173 and click **Enter Command Center** |
+| **W3 GATEWAY** | serial ↔ HTTP; **you type `r` and `t` here** | `py -m gateway.uart_gateway --port COMx --backend http://127.0.0.1:8000 --log D:\vitis_ws\logs\gateway_board.log`. Expected: the console help line, then `serial COMx open (115200 8N1)` |
+| **W4 BOARD** | programs the board over JTAG | `D:\2025.2\Vitis\bin\xsdb.bat <script>` (sections 1 and 5) |
+| **W5 ATTACKER** | impostor, unauthenticated post | the repository root |
+
+- Close any serial terminal (miniterm) on `COMx` before starting W3: the gateway needs
+  the port exclusively.
+- **Start W3 before running a tcl script in W4.** The board sends its boot lines (build,
+  `pubkey`, `fw_measurement`) only once, at boot.
+
+### 0.3 Register the board (once per database)
+
+In W5. The admin key is typed, not echoed, and removed from the window afterwards:
+
+```powershell
+$s = Read-Host "Admin API key" -AsSecureString; $env:ADMIN_API_KEY = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($s))
+```
+```powershell
+py -m gateway.register_zedboard --device-file D:\vitis_ws\device\zedboard_device.json --dry-run
+```
+```powershell
+py -m gateway.register_zedboard --device-file D:\vitis_ws\device\zedboard_device.json
+```
+```powershell
+Remove-Item Env:ADMIN_API_KEY
+```
+
+Expected: JSON with `"device_id": "ZED-PROTO-001"`, `"hardware_type": "ZEDBOARD_PROTOTYPE"`,
+`"expected_firmware_hash": "abb35b35...aee161"`, `"status": "REGISTERED"`. The dashboard top
+bar shows "ZedBoard Prototype: 1".
 
 The dashboard has two views that matter here:
 
-- **Command Center:** device status, the live protocol strip, and the **SECURITY TESTS**
-  panel of Simulated scenarios.
-- **Security Events:** the dock button with the shield icon. It lists every security
-  event with its severity and reason code.
-
-Track B only: register the board once (W4). The admin key comes from your environment
-and is never printed:
-
-```powershell
-$env:ADMIN_API_KEY = ((Get-Content backend\.env | Select-String '^ADMIN_API_KEY=').Line -split '=', 2)[1]
-python -m gateway.register_zedboard --device-file zedboard_device.json --dry-run
-python -m gateway.register_zedboard --device-file zedboard_device.json
-```
-
-Expected: the board appears as `ZEDBOARD_PROTOTYPE` and the dashboard's top bar reads
-"ZedBoard Prototype: 1". The examples below assume the board's id is `ZED-PROTO-001`.
+- **Command Center:** device status, latest telemetry, the protocol strip, and the
+  SECURITY TESTS panel of Simulated buttons.
+- **Security Events:** the dock button with the shield icon. It lists every event with
+  its severity and reason code.
 
 ---
 
-## 1. Honest path
+## 1. Honest path, with a finger on the BME280 [board: not yet run]
 
-**Track A (W4):**
-
-```powershell
-python -m gateway.device_emulator --backend http://127.0.0.1:8000 --readings 3
-```
-
-**Track B (Planned):** power on or reset the board; W3 shows the exchange.
-
-**Expected:**
-
-- Gateway log: `RX {"type":"HELLO",...}`, `TX {"type":"CHALLENGE",...}`, `RX {"type":"EVIDENCE",...}`,
-  `TX {"type":"SESSION",...}`, then for every reading `RX {"type":"READING",...,"seq":N,...}`
-  followed by `TX {"type":"ACK","seq":N}`. The session token appears only as a short prefix.
-- Emulator output: `{'type': 'ACK', 'seq': 1}`, `{'type': 'ACK', 'seq': 2}`, `{'type': 'ACK', 'seq': 3}`.
-- Dashboard, Security Events: `VERIFY_SUCCESS` (INFO, `AUTHENTICATION_VERIFIED`) and one
-  `SENSOR_RECORDED` (INFO, `READING_ACCEPTED`) per reading. Command Center shows the
-  latest temperature and seq.
-
-## 2. Replay attack: resend a captured reading
-
-**Track B (W3):** type `r` and press Enter. The gateway re-sends the last reading it
-forwarded, byte for byte.
-
-**Track A (W4):** the emulator's built-in gateway replays once, right after the 2nd ACK:
+**W4:**
 
 ```powershell
-python -m gateway.device_emulator --backend http://127.0.0.1:8000 --readings 3 --replay-after 2
+D:\2025.2\Vitis\bin\xsdb.bat D:\vitis_ws\scripts\run_m7b_on_board.tcl
 ```
 
-**Expected:**
+**Expected in W3** (from the M7c rehearsal; nonce, ids, signatures, times and temperature
+will differ):
 
-- Gateway log:
-  ```
-  OPERATOR REPLAY TEST: re-sending last READING seq 2 unchanged (same body and signature; the gateway does not sign)
-  HTTP POST /api/sensor/readings -> 409
-  OPERATOR REPLAY TEST: server answered 409 ERR_SEQUENCE_REPLAYED: rejected as expected
-  ```
-- Track A also prints `{'operator_replay_test': 'ERR_SEQUENCE_REPLAYED'}`, and all 3 readings are still ACKed.
-- The device is not involved and keeps running normally.
+```
+DEBUG # m7b_auth boot: ZED-PROTO-001 built ...
+DEBUG # *** DEMO KEY - compiled-in Ed25519 seed, NOT SECRET, not for production ***
+DEBUG # pubkey 6422e4a92e49cc565cb4c752c540dadf8c7a6be48a525f641af4ad7e59ce24d7
+DEBUG # sha_probe OK (corrected wrapper)
+DEBUG # BME280 OK: chip ID 0x60, 2412 centi-degC
+DEBUG # fw_measurement SHA-384 abb35b351b2730e2029da96ac1b126c8a84d4bba387bb88f98e5a4d085504bf94004604a6e2d58c6f21b235863aee161
+DEBUG # starting UART_V1 login; reading every 10 s
+RX {"type":"HELLO","device_id":"ZED-PROTO-001","proto":"UART_V1"}
+TX {"type":"CHALLENGE","nonce":"<64 hex>","ttl":60,"time":<unix>}
+RX {"type":"EVIDENCE","device_id":"ZED-PROTO-001",...,"signature":"<128 hex>"}
+HTTP POST /api/authentication/verify -> 200
+SESSION stored: id <32 hex>, token dauth_xxxxxx...
+TX {"type":"SESSION","session_id":"<32 hex>","expires_in":300}
+RX {"type":"READING",...,"seq":1,...,"temperature_centi_c":2412,...}
+HTTP POST /api/sensor/readings -> 200
+TX {"type":"ACK","seq":1}
+```
+
+- **Point to make:** the `fw_measurement` line is computed on the board by the SHA-384
+  accelerator, and it must equal the registered value `abb35b35…aee161`. That equality is
+  why the server accepts the login.
+- **Dashboard:**
+  - `ZED-PROTO-001` (ZedBoard Prototype) is authenticated.
+  - Security Events shows `VERIFY_SUCCESS` (INFO, `AUTHENTICATION_VERIFIED`), then one
+    `SENSOR_RECORDED` (INFO, `READING_ACCEPTED`) about every 10 s.
+- A new HELLO/SESSION every 240 s is normal: proactive renewal, with seq restarting at 1.
+
+**Live moment: finger on the BME280.**
+
+1. Once readings are flowing, put a fingertip on the BME280 for about 30 s.
+2. The next readings (one every 10 s) show `temperature_centi_c` rising: in the W3 log
+   lines and in the dashboard's latest-telemetry value. How much depends on the breakout
+   and the room. Expect a gradual rise of about a degree or more, not a jump.
+3. Take the finger away; it falls back over the next minute.
+4. **Point to make:** every one of those values was signed on the board and accepted with
+   an increasing `seq`. The server stores exactly what the sensor measured.
+
+**Fallback (Simulated, no board), W5:**
+
+```powershell
+py -m gateway.device_emulator --backend http://127.0.0.1:8000 --readings 3
+```
+
+Expected: `ACK` for seq 1, 2 and 3; device `SIM-DEV-ZED-001` (Simulated).
+
+## 2. Replay attack: type `r` [board: not yet run]
+
+**W3:** after at least one `ACK` in the current session, type `r` and press Enter. The
+gateway re-sends the last reading it forwarded, byte for byte.
+
+**Expected in W3** (seq and timing vary):
+
+```
+OPERATOR REPLAY TEST: re-sending last READING seq 4 unchanged (same body and signature; the gateway does not sign)
+HTTP POST /api/sensor/readings -> 409
+OPERATOR REPLAY TEST: server answered 409 ERR_SEQUENCE_REPLAYED: rejected as expected
+```
+
+- The board is not involved: nothing is written to the UART, and its next reading is ACKed.
 - Dashboard: `TELEMETRY_REJECTED_REPLAY` (CRITICAL, `ERR_SEQUENCE_REPLAYED`).
-- **Point to make:** the signature is valid, because these are the device's own bytes.
-  The per-session sequence number is what stops the replay.
+- **Point to make:** the signature is valid, because these are the board's own bytes. The
+  per-session sequence number is what stops the replay.
+- If W3 logs `nothing to replay`, a session renewal (new HELLO) has just cleared the stored
+  reading. Wait for the next ACK and type `r` again.
 
-## 3. Tamper attack: change a reading in transit
-
-**Track B (W3):** type `t` and press Enter. The **next** reading from the board is changed
-by +10.00 C (e.g. 25.08 C → 35.08 C) **without re-signing**. The gateway has no key and
-cannot sign.
-
-**Track A (W4):** tamper with the reading that comes after the 1st ACK:
+**Fallback (Simulated), W5:**
 
 ```powershell
-python -m gateway.device_emulator --backend http://127.0.0.1:8000 --readings 3 --tamper-after 1
+py -m gateway.device_emulator --backend http://127.0.0.1:8000 --readings 3 --replay-after 2
 ```
 
-**Expected:**
+Expected: the same three log lines for seq 2, plus `{'operator_replay_test': 'ERR_SEQUENCE_REPLAYED'}`.
 
-- Gateway log:
-  ```
-  OPERATOR TAMPER TEST: READING seq 2 temperature_centi_c 2407 -> 3407 (24.07 C -> 34.07 C); signature left as the device made it (NOT re-signed; the gateway cannot sign)
-  HTTP POST /api/sensor/readings -> 401
-  OPERATOR TAMPER TEST: server answered ERR_INVALID_TELEMETRY_SIGNATURE: rejected as expected; the device gets the ERROR and continues
-  ```
-- Emulator output: `ACK seq 1`, then
-  `{'type': 'ERROR', 'for': 'READING', 'code': 'ERR_INVALID_TELEMETRY_SIGNATURE', 'seq': 2}`, then `ACK seq 3`.
-  The device carries on without logging in again.
+## 3. Tamper attack in transit: type `t` [board: not yet run]
+
+**W3:** type `t` and press Enter. The **next** reading from the board, within about 10 s,
+gets +1000 centi-degC (+10.00 °C) added by the gateway **after** the board signed it. The
+gateway does not re-sign: it has no key and cannot sign.
+
+**Expected in W3** (values vary; e.g. 24.12 °C → 34.12 °C):
+
+```
+OPERATOR TAMPER TEST: armed; the next READING from the device will be altered by +10.00 C before forwarding
+RX {"type":"READING",...,"seq":6,...,"temperature_centi_c":2412,...}
+OPERATOR TAMPER TEST: READING seq 6 temperature_centi_c 2412 -> 3412 (24.12 C -> 34.12 C); signature left as the device made it (NOT re-signed; the gateway cannot sign)
+HTTP POST /api/sensor/readings -> 401
+OPERATOR TAMPER TEST: server answered ERR_INVALID_TELEMETRY_SIGNATURE: rejected as expected; the device gets the ERROR and continues
+TX {"type":"ERROR","for":"READING","code":"ERR_INVALID_TELEMETRY_SIGNATURE","seq":6}
+DEBUG # READING seq 6 rejected: ERR_INVALID_TELEMETRY_SIGNATURE (reading dropped)
+```
+
+- The board then continues without logging in again: the next reading (seq 7) is ACKed.
 - Dashboard: `TELEMETRY_REJECTED_SIGNATURE` (CRITICAL, `ERR_INVALID_TELEMETRY_SIGNATURE`).
-  No 34.07 C / 35.08 C reading is stored.
+  The +10 °C value is not stored.
+
+**Fallback (Simulated), W5:**
+
+```powershell
+py -m gateway.device_emulator --backend http://127.0.0.1:8000 --readings 3 --tamper-after 1
+```
+
+Expected: `ACK` seq 1; `ERROR ... ERR_INVALID_TELEMETRY_SIGNATURE` for seq 2
+(`2407 -> 3407 (24.07 C -> 34.07 C)`); `ACK` seq 3.
 
 ## 4. Impostor: right device id, wrong key
 
-**W4 (both tracks):** the emulator claims the board's id but signs with a freshly
-generated random key:
+**W5** (the board keeps running in W3/W4):
 
 ```powershell
-python -m gateway.device_emulator --backend http://127.0.0.1:8000 --impostor --device-id ZED-PROTO-001
+py -m gateway.device_emulator --backend http://127.0.0.1:8000 --impostor --device-id ZED-PROTO-001
 ```
 
 **Expected:**
@@ -140,80 +239,139 @@ IMPOSTOR: signing with a freshly generated random key (public key ...), not the 
 IMPOSTOR: login rejected: ERR_INVALID_SIGNATURE for EVIDENCE
 ```
 
-- Dashboard: `VERIFY_FAILED_SIGNATURE` (CRITICAL, `ERR_INVALID_SIGNATURE`).
-- If `ZED-PROTO-001` is not registered (for example in Track A), the result is
-  `ERR_UNKNOWN_DEVICE for HELLO` and the event is `CHALLENGE_REQUEST_REJECTED` (WARNING,
-  `ERR_UNKNOWN_DEVICE`). Use
+- Dashboard: `VERIFY_FAILED_SIGNATURE` (CRITICAL, `ERR_INVALID_SIGNATURE`) for `ZED-PROTO-001`.
+- The impostor uses its own in-process gateway. The board's registration is unchanged
+  and its readings keep being ACKed in W3.
+- If `ZED-PROTO-001` is not registered (for example without the board), the result is
+  `ERR_UNKNOWN_DEVICE for HELLO` with event `CHALLENGE_REQUEST_REJECTED` (WARNING). Use
   `--device-id SIM-DEV-ZED-001` to impersonate the simulated device instead.
-- The impostor uses its own in-process gateway. It changes nothing in the device's
-  registration, and the real device's session keeps working.
 
-## 5. Malicious firmware
+## 5. Malicious firmware [board: not yet run]
 
-**Dashboard (Simulated):** in Command Center, click **Tampered Firmware** in the SECURITY
-TESTS panel. The server-side simulator signs valid evidence that reports an
-unapproved firmware measurement.
+**Primary: the real board running `m7e_malicious` (runbook Stage 2b).**
 
-**Expected:**
+`m7e_malicious` is `m7b_auth` with two added lines:
 
-- The action message reads "✗ Tampered Firmware Attack (Simulated): server rejected with ERR_FIRMWARE_MISMATCH."
-- Dashboard: `VERIFY_FAILED_FIRMWARE` (CRITICAL, `ERR_FIRMWARE_MISMATCH`).
+- it adds **+1000 centi-degC (+10 °C) to every reading before signing**;
+- it prints `# MALICIOUS BUILD`.
 
-**Track B (Planned):** on the board, the firmware measures itself with the SHA-384
-accelerator and sends the measurement in EVIDENCE. A modified firmware image gives a
-different SHA-384 value and the same `ERR_FIRMWARE_MISMATCH`. This depends on the
-in-progress accelerator and the planned firmware.
+It uses the same demo key and device id, so its signatures are valid. **Only the firmware
+measurement gives it away.** Do not re-register anything: the registered value stays
+`abb35b35…aee161`.
+
+**W4** (leave W3 running; this resets the board and reloads the bitstream):
+
+```powershell
+D:\2025.2\Vitis\bin\xsdb.bat D:\vitis_ws\scripts\run_m7e_on_board.tcl
+```
+
+**Expected in W3** (from the M7e PC rehearsal; the login is retried about every 5–8 s):
+
+```
+DEBUG # MALICIOUS BUILD (M7e demo): adds +1000 centi-degC to every reading before signing
+DEBUG # m7b_auth boot: ZED-PROTO-001 built ...
+DEBUG # fw_measurement SHA-384 5e2a48d9620a62681ca9095cc27d6f4f8654394372c723e3976a0ec826050f7bd0bbb7c77a95a45eaa9ee3de1bcbd3f2
+RX {"type":"HELLO","device_id":"ZED-PROTO-001","proto":"UART_V1"}
+TX {"type":"CHALLENGE",...}
+RX {"type":"EVIDENCE",...,"firmware_measurement":"5e2a48d9...bd3f2",...}
+HTTP POST /api/authentication/verify -> 401
+TX {"type":"ERROR","for":"EVIDENCE","code":"ERR_FIRMWARE_MISMATCH","seq":0}
+DEBUG # login failed: ERROR for EVIDENCE code ERR_FIRMWARE_MISMATCH
+```
+
+**Dashboard:**
+
+- `VERIFY_FAILED_FIRMWARE` (CRITICAL, `ERR_FIRMWARE_MISMATCH`), one per attempt;
+- authentication history `REJECTED / ERR_FIRMWARE_MISMATCH`;
+- **no session and no new readings** for `ZED-PROTO-001`. The +10 °C values never
+  reach the server.
+
+**Point to make:** compare with step 3. There, the data was changed **after** signing, so
+the signature check failed. Here the firmware changes the data **before** signing, so the
+signature is valid. The SHA-384 measurement of the firmware exposes it.
+
+**Restore the honest firmware (W4).** Login and readings resume (a new session, seq 1):
+
+```powershell
+D:\2025.2\Vitis\bin\xsdb.bat D:\vitis_ws\scripts\run_m7b_on_board.tcl
+```
+
+If the malicious login is **accepted**, stop the demo and report it. Either the wrong ELF
+was loaded (the `# MALICIOUS BUILD` line must be present), or the device was re-registered
+with the malicious hash. See the runbook's Stage 2b table.
+
+**Fallback (Simulated):** in Command Center, click **Tampered Firmware** in the SECURITY
+TESTS panel. The server-side simulator sends valid evidence with an unapproved
+measurement. Expected message: "✗ Tampered Firmware Attack (Simulated): server rejected
+with ERR_FIRMWARE_MISMATCH." The event is `VERIFY_FAILED_FIRMWARE` (CRITICAL) for
+`SIM-DEV-ZED-001`.
 
 ## 6. Unauthenticated client: reading with no session token
 
-**W4:**
+**W5:**
 
 ```powershell
-python scripts/demo_unauthenticated_post.py --backend http://127.0.0.1:8000
+py scripts\demo_unauthenticated_post.py --backend http://127.0.0.1:8000 --device-id ZED-PROTO-001
 ```
 
 **Expected:**
 
 ```
-UNAUTHENTICATED POST: one well-formed SENSOR_V2 reading for SIM-DEV-ZED-001, no session token
+UNAUTHENTICATED POST: one well-formed SENSOR_V2 reading for ZED-PROTO-001, no session token
 UNAUTHENTICATED POST: server answered HTTP 401
 UNAUTHENTICATED POST: reason code ERR_MISSING_SESSION_TOKEN (from the server audit log)
 UNAUTHENTICATED POST: server message: Authentication required: missing 'X-Device-Session-Token' or 'Authorization: Bearer <token>' header.
 ```
 
 - Dashboard: `SENSOR_UNAUTHORIZED` (CRITICAL, `ERR_MISSING_SESSION_TOKEN`). No reading is stored.
-- The reading is well-formed and correctly signed, with a throw-away key, so the
-  rejection is about the missing session, not the format (a format error would be 422).
-- The 401 message has no reason code, so the script reads it back from the security
-  event log. If the server requires credentials for that log (`REQUIRE_TELEMETRY_AUTH`
-  or production), set `ADMIN_API_KEY` in W4 first, as in section 0.
+- The reading is well-formed and correctly signed (with a throw-away key). The rejection
+  is about the missing session, not the format; a format error would be 422.
+- The script reads the reason code back from the security event log. If the server
+  requires credentials for that log (`REQUIRE_TELEMETRY_AUTH` or production), set
+  `ADMIN_API_KEY` in W5 first, as in 0.3, and remove it afterwards.
 
-## 7. Expired session
+## 7. Expired session (Simulated)
 
-**Dashboard (Simulated):** in Command Center, click **Expired Session** in the SECURITY
-TESTS panel. The simulator logs in, the session is forced past its expiry, and then a
-reading is sent.
+**Dashboard:** in Command Center, click **Expired Session** in the SECURITY TESTS panel. The
+simulator logs in, moves the session's expiry into the past, then sends a reading.
 
 **Expected:**
 
-- The action message reads "✗ Expired Session (Simulated): server rejected with ERR_SESSION_EXPIRED."
-- Dashboard: `SIMULATOR_SESSION_FORCED_EXPIRY` (INFO, `SIMULATED_EXPIRY`), then
+- Message: "✗ Expired Session (Simulated): server rejected with ERR_SESSION_EXPIRED."
+- Events: `SIMULATOR_SESSION_FORCED_EXPIRY` (INFO, `SIMULATED_EXPIRY`), then
   `SENSOR_UNAUTHORIZED` (WARNING, `ERR_SESSION_EXPIRED`).
 
-**Real device behaviour:** sessions last 300 s. Per PROTOCOL.md 7.3 the firmware logs in
-again at about 240 s, so a well-behaved device never sends on an expired session. If it
-does, it gets this error and logs in again, with seq restarting at 1.
+**Why not on the board:** sessions last 300 s, and the board renews at 240 s (PROTOCOL.md
+7.3), so it never sends on an expired session. If it did, it would get this error, log
+in again and restart at seq 1.
+
+## 8. Wrap-up: Security Events view
+
+Open **Security Events** (shield icon in the dock). Newest first, it should show the
+whole story:
+
+| Step | Event | Severity | Reason code | Device |
+|---|---|---|---|---|
+| 1 honest | `VERIFY_SUCCESS`, `SENSOR_RECORDED` | INFO | `AUTHENTICATION_VERIFIED`, `READING_ACCEPTED` | ZED-PROTO-001 |
+| 2 replay | `TELEMETRY_REJECTED_REPLAY` | CRITICAL | `ERR_SEQUENCE_REPLAYED` | ZED-PROTO-001 |
+| 3 tamper | `TELEMETRY_REJECTED_SIGNATURE` | CRITICAL | `ERR_INVALID_TELEMETRY_SIGNATURE` | ZED-PROTO-001 |
+| 4 impostor | `VERIFY_FAILED_SIGNATURE` | CRITICAL | `ERR_INVALID_SIGNATURE` | ZED-PROTO-001 |
+| 5 malicious firmware | `VERIFY_FAILED_FIRMWARE` (one per attempt) | CRITICAL | `ERR_FIRMWARE_MISMATCH` | ZED-PROTO-001 (fallback: SIM-DEV-ZED-001) |
+| 6 no session token | `SENSOR_UNAUTHORIZED` | CRITICAL | `ERR_MISSING_SESSION_TOKEN` | ZED-PROTO-001 |
+| 7 expired session | `SENSOR_UNAUTHORIZED` | WARNING | `ERR_SESSION_EXPIRED` | SIM-DEV-ZED-001 (Simulated) |
+
+The board keeps reading every 10 s, so `SENSOR_RECORDED` rows continue in between. The
+view shows the most recent 50 events; if older steps have scrolled out, mention it rather
+than looking for them.
 
 ---
 
-## Summary
+## Afterwards
 
-| # | Attack | Where | Expected reason code | Dashboard event |
-|---|---|---|---|---|
-| 1 | none (honest) | W4 / board | ACK | `VERIFY_SUCCESS`, `SENSOR_RECORDED` |
-| 2 | replay reading | W3 `r` / W4 `--replay-after 2` | `ERR_SEQUENCE_REPLAYED` | `TELEMETRY_REJECTED_REPLAY` |
-| 3 | tamper reading | W3 `t` / W4 `--tamper-after 1` | `ERR_INVALID_TELEMETRY_SIGNATURE` | `TELEMETRY_REJECTED_SIGNATURE` |
-| 4 | impostor key | W4 `--impostor` | `ERR_INVALID_SIGNATURE` (`ERR_UNKNOWN_DEVICE` if unregistered) | `VERIFY_FAILED_SIGNATURE` (`CHALLENGE_REQUEST_REJECTED`) |
-| 5 | malicious firmware | dashboard (Simulated) | `ERR_FIRMWARE_MISMATCH` | `VERIFY_FAILED_FIRMWARE` |
-| 6 | no session token | W4 script | `ERR_MISSING_SESSION_TOKEN` | `SENSOR_UNAUTHORIZED` |
-| 7 | expired session | dashboard (Simulated) | `ERR_SESSION_EXPIRED` | `SENSOR_UNAUTHORIZED` |
+- **Board:** power-cycle (SW8 off/on). Everything was loaded over JTAG into RAM and the
+  PL only, so nothing persists. Restore your usual boot-mode jumpers (runbook, Rollback).
+- **Database:** the `ZED-PROTO-001` registration and today's rows stay in
+  `backend\secure_auth.db`. Restore your backup if you made one.
+- **Logs to keep:** `D:\vitis_ws\logs\gateway_board.log` and dashboard screenshots.
+- **After the board test:** if every board step behaved as expected, replace the
+  **[board: not yet run]** labels and the status note at the top.
