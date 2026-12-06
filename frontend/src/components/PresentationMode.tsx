@@ -2,7 +2,6 @@ import React, { useEffect } from 'react';
 import { Maximize, X } from 'lucide-react';
 import type { DashboardData } from '../useDashboardData';
 import type { SecurityEvent } from '../types';
-import { badgeClassFor } from '../hardware';
 import { attackName, clock, deviceStatus, toneColor } from '../present';
 import { useNow } from '../useNow';
 import { BlockedBanner } from './BlockedBanner';
@@ -45,6 +44,8 @@ export const PresentationMode: React.FC<Props> = ({ data, onExit }) => {
   const nowS = useNow(1000);
   const { online, devices, selectedDevice, latestLogin, readings, events } = data;
 
+  useEffect(() => { window.scrollTo(0, 0); }, []);
+
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
       if (ev.target instanceof HTMLSelectElement || ev.ctrlKey || ev.metaKey || ev.altKey) return;
@@ -74,8 +75,10 @@ export const PresentationMode: React.FC<Props> = ({ data, onExit }) => {
           <DeviceSwitcher devices={devices} selectedId={data.selectedId} onSelect={data.selectDevice} large />
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+          <div className={online === false ? 'is-stale' : ''} style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
           {status && <Pill color={toneColor(status.tone)} label="Status" value={status.text} />}
           {fw && <Pill color={fw.matches_expected ? '#10B981' : '#EF4444'} label="Firmware" value={fw.matches_expected ? 'MATCH' : 'MISMATCH'} />}
+          </div>
           <button onClick={toggleFullscreen} className="dock-item" title="Full screen (F)" aria-label="Full screen"><Maximize size={16} /></button>
           <button onClick={onExit} className="dock-item" title="Leave presentation mode (Esc)" aria-label="Leave presentation mode"><X size={16} /></button>
         </div>
@@ -83,7 +86,7 @@ export const PresentationMode: React.FC<Props> = ({ data, onExit }) => {
 
       {online === false && <OfflineNotice lastUpdated={data.lastUpdated} large />}
 
-      {online !== false && devices.length === 0 ? (
+      {devices.length === 0 && online === false ? null : devices.length === 0 ? (
         <div className="calm-card" style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '14px', padding: '64px' }} data-waiting>
           <span className="status-dot status-dot-grey pulse-indicator" style={{ width: '12px', height: '12px' }} />
           <div style={{ fontSize: '30px', color: '#BBB' }}>{online === null ? 'Connecting…' : 'Waiting for a device'}</div>
@@ -93,7 +96,6 @@ export const PresentationMode: React.FC<Props> = ({ data, onExit }) => {
         <div className={online === false ? 'is-stale' : ''} style={{ display: 'flex', flexDirection: 'column', gap: '36px', flex: 1 }}>
           {selectedDevice && (
             <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '-20px' }}>
-              <span className={badgeClassFor(selectedDevice.is_simulated)} style={{ fontSize: '13px', padding: '5px 12px' }}>{selectedDevice.hardware_label}</span>
               <span style={{ fontSize: '15px', color: '#777' }}>{selectedDevice.name}</span>
             </div>
           )}

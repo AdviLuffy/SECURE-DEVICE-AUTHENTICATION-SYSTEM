@@ -23,7 +23,7 @@ export const DeviceCards: React.FC<{ data: DashboardData }> = ({ data }) => {
     <div
       role="radiogroup"
       aria-label="Devices"
-      style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: '12px', marginBottom: '40px' }}
+      style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: '12px', marginBottom: '40px' }}
     >
       {ordered.map(d => {
         const selected = d.device_id === selectedId;
@@ -39,8 +39,8 @@ export const DeviceCards: React.FC<{ data: DashboardData }> = ({ data }) => {
             className="device-card"
             style={{ borderColor: selected ? '#3A3A3A' : '#1A1A1A', backgroundColor: selected ? '#0D0D0D' : '#080808' }}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-              <span className="font-mono" style={{ fontSize: '14px', color: '#F5F5F5', fontWeight: 600 }}>{d.device_id}</span>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <span className="font-mono" style={{ fontSize: '14px', color: '#F5F5F5', fontWeight: 600, whiteSpace: 'nowrap' }}>{d.device_id}</span>
               <span className={badgeClassFor(d.is_simulated)}>{d.hardware_label}</span>
             </div>
             <div style={{ fontSize: '11px', color: '#666', marginTop: '4px' }}>{d.name}</div>

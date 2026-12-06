@@ -85,11 +85,16 @@ export type StatusTone = 'ok' | 'bad' | 'warn' | 'idle';
 export function deviceStatus(login: LatestLogin | null, nowS: number): { text: string; tone: StatusTone; detail: string } {
   const a = login?.attempt ?? null;
   const s = login?.session ?? null;
-  if (a && a.outcome !== 'SUCCESS' && (!s || a.timestamp > s.created_at)) {
-    return { text: 'Login rejected', tone: 'bad', detail: a.reason_code ?? 'no reason code' };
-  }
+  const laterRejection = a && a.outcome !== 'SUCCESS' && (!s || a.timestamp > s.created_at) ? a : null;
+  // An active session wins: a rejected attempt by someone else (e.g. an impostor) does not
+  // end the real device's session, so say both.
   if (s && s.active && s.expires_at > nowS) {
-    return { text: 'Authenticated', tone: 'ok', detail: `session expires in ${countdown(s.expires_at - nowS)}` };
+    return laterRejection
+      ? { text: 'Authenticated', tone: 'ok', detail: `latest login attempt rejected (${laterRejection.reason_code ?? 'no reason code'})` }
+      : { text: 'Authenticated', tone: 'ok', detail: `session expires in ${countdown(s.expires_at - nowS)}` };
+  }
+  if (laterRejection) {
+    return { text: 'Login rejected', tone: 'bad', detail: laterRejection.reason_code ?? 'no reason code' };
   }
   if (s && s.revoked) return { text: 'Session revoked', tone: 'warn', detail: 'waiting for a new login' };
   if (s) return { text: 'Session expired', tone: 'warn', detail: 'waiting for a new login' };

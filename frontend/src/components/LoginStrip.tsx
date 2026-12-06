@@ -66,7 +66,7 @@ export const LoginStrip: React.FC<Props> = ({ login, nowS, large = false }) => {
               <div style={{ fontSize: large ? '11px' : '9px', letterSpacing: '0.1em', color, textTransform: 'uppercase' }}>{`Step 0${i + 1}`}</div>
               <div style={{ fontSize: large ? '17px' : '12px', color: '#DDD', fontWeight: 500 }}>{s.title}</div>
               {s.lines.filter(Boolean).map(line => (
-                <div key={line} className="font-mono" style={{ fontSize: large ? '13px' : '10px', color: s.state === 'idle' ? '#555' : '#AAA', marginTop: '2px', wordBreak: 'break-all' }}>
+                <div key={line} className="font-mono" style={{ fontSize: large ? '13px' : '10px', color: s.state === 'idle' ? '#555' : '#AAA', marginTop: '2px', overflowWrap: 'anywhere' }}>
                   {line}
                 </div>
               ))}
