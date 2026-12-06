@@ -4,11 +4,21 @@ This is the presentation sequence. One honest run with the real ZedBoard, then s
 attacks, each rejected by the server with a specific reason code, then the Security
 Events view as the summary.
 
-> **Status: Not yet run on board.** The board firmware (`m7b_auth` honest,
-> `m7e_malicious` +10 °C malicious build) is built and was tested on the PC: host-in-the-loop
-> rehearsals M7c/M7e against a scratch backend. It has **never run on the ZedBoard**. Every
-> board step below is marked **[board: not yet run]** and its expected output comes from
-> the runbook and the PC rehearsals. Keep this label until the board test is confirmed.
+> **Status: verified on the real board (Phase 2C, 2026-12-06).** The board firmware
+> (`m7b_auth` honest, `m7e_malicious` +10 °C malicious build) ran on the ZedBoard against
+> the backend. Results:
+>
+> - Login and signed readings accepted. Finger test: 27.4 → 32.0 °C.
+> - Malicious firmware: 17 of 17 logins rejected with `ERR_FIRMWARE_MISMATCH`.
+> - Replay (`r`): rejected with `ERR_SEQUENCE_REPLAYED`.
+> - Tamper (`t`, 27.60 → 37.60 °C): rejected with `ERR_INVALID_TELEMETRY_SIGNATURE`, and the
+>   altered value was not stored.
+> - Link loss: the board logged in again by itself.
+>
+> Firmware measurements of the Phase 2C builds: honest `33ea1f43…a895`, malicious
+> `33e23c52…42c30`. The older `abb35b35…` / `5e2a48d9…` values were the Phase 2B builds and
+> no longer apply. Board steps are marked **[board: verified 2026-12-06]**. Sample log lines
+> below come from the rehearsals; nonces, ids, times and temperatures will differ.
 
 **Sources:**
 
@@ -51,10 +61,9 @@ Events view as the summary.
    ```powershell
    Get-FileHash D:\vitis_ws\ws\m7b_auth\build\m7b_auth.elf, D:\vitis_ws\ws\m7e_malicious\build\m7e_malicious.elf | Format-Table Hash, Path
    ```
-   | File | Expected SHA-256 |
-   |---|---|
-   | m7b_auth.elf | `1CFDFE4F4DAA2D2909A4CB168C119AD5FE5A26CB008895F9D0D5800CA134CF2A` |
-   | m7e_malicious.elf | `881F5DF9C15D668B8147BE034DBC399147AE0F34D9A6E87821A80AAAB80655AC` |
+   Compare with the values in the runbook for the build you are loading. (The SHA-256 values
+   this script listed before, `1CFDFE4F…CF2A` and `881F5DF9…55AC`, were the Phase 2B ELFs;
+   the Phase 2C builds have their own.)
 4. `pyserial` is installed (the gateway needs it for the COM port): `pip install pyserial`.
 5. Optional: back up `backend\secure_auth.db`, with the backend stopped. The demo adds rows
    to the real database (runbook, Rollback).
@@ -76,6 +85,9 @@ All commands are PowerShell, run from the repository root
   the port exclusively.
 - **Start W3 before running a tcl script in W4.** The board sends its boot lines (build,
   `pubkey`, `fw_measurement`) only once, at boot.
+- **Demo rule: after restarting the gateway (W3), always reload the board firmware (W4,
+  `run_m7b_on_board.tcl`).** Known firmware bug: after a gateway restart the board can get
+  stuck on a garbled line and stop logging in.
 
 ### 0.3 Register the board (once per database)
 
@@ -95,19 +107,25 @@ Remove-Item Env:ADMIN_API_KEY
 ```
 
 Expected: JSON with `"device_id": "ZED-PROTO-001"`, `"hardware_type": "ZEDBOARD_PROTOTYPE"`,
-`"expected_firmware_hash": "abb35b35...aee161"`, `"status": "REGISTERED"`. The dashboard top
+`"expected_firmware_hash": "33ea1f43...a895"`, `"status": "REGISTERED"`. The dashboard top
 bar shows "ZedBoard Prototype: 1".
 
 The dashboard has two views that matter here:
 
-- **Command Center:** device status, latest telemetry, the protocol strip, and the
-  SECURITY TESTS panel of Simulated buttons.
+- **Command Center:** device cards (the real board is selected by default), the live
+  temperature with a 5-minute chart, the latest login (Nonce → Evidence → Verify → Session),
+  firmware integrity (expected vs reported, MATCH/MISMATCH) and the threat counter. A red
+  **BLOCKED** banner names each refusal in plain words as it happens. The Simulated buttons
+  are in the collapsed **Simulator (lab tools)** section at the bottom: open it first.
+- **Presentation mode:** the monitor icon in the dock, or http://localhost:5173/#present.
+  Large type for a projector; **F** toggles full screen, **Esc** leaves. Click **Reset** on
+  the threat counter at the start so it counts from zero.
 - **Security Events:** the dock button with the shield icon. It lists every event with
-  its severity and reason code.
+  its severity, reason code and a plain-word label.
 
 ---
 
-## 1. Honest path, with a finger on the BME280 [board: not yet run]
+## 1. Honest path, with a finger on the BME280 [board: verified 2026-12-06]
 
 **W4:**
 
@@ -124,7 +142,7 @@ DEBUG # *** DEMO KEY - compiled-in Ed25519 seed, NOT SECRET, not for production 
 DEBUG # pubkey 6422e4a92e49cc565cb4c752c540dadf8c7a6be48a525f641af4ad7e59ce24d7
 DEBUG # sha_probe OK (corrected wrapper)
 DEBUG # BME280 OK: chip ID 0x60, 2412 centi-degC
-DEBUG # fw_measurement SHA-384 abb35b351b2730e2029da96ac1b126c8a84d4bba387bb88f98e5a4d085504bf94004604a6e2d58c6f21b235863aee161
+DEBUG # fw_measurement SHA-384 33ea1f43...a895   (96 hex characters in the real log)
 DEBUG # starting UART_V1 login; reading every 10 s
 RX {"type":"HELLO","device_id":"ZED-PROTO-001","proto":"UART_V1"}
 TX {"type":"CHALLENGE","nonce":"<64 hex>","ttl":60,"time":<unix>}
@@ -138,20 +156,25 @@ TX {"type":"ACK","seq":1}
 ```
 
 - **Point to make:** the `fw_measurement` line is computed on the board by the SHA-384
-  accelerator, and it must equal the registered value `abb35b35…aee161`. That equality is
+  accelerator, and it must equal the registered value `33ea1f43…a895`. That equality is
   why the server accepts the login.
 - **Dashboard:**
-  - `ZED-PROTO-001` (ZedBoard Prototype) is authenticated.
+  - `ZED-PROTO-001` (ZedBoard Prototype) is authenticated; firmware integrity shows MATCH.
   - Security Events shows `VERIFY_SUCCESS` (INFO, `AUTHENTICATION_VERIFIED`), then one
     `SENSOR_RECORDED` (INFO, `READING_ACCEPTED`) about every 10 s.
 - A new HELLO/SESSION every 240 s is normal: proactive renewal, with seq restarting at 1.
+- **Link loss / gateway restart:** the board's next reading may be refused once with
+  `ERR_MISSING_SESSION_TOKEN`, then it logs in again by itself. The dashboard banner shows
+  this as "No session … — device re-authenticated". (After a gateway restart, reload the
+  board firmware anyway: see the demo rule in 0.2.)
 
 **Live moment: finger on the BME280.**
 
 1. Once readings are flowing, put a fingertip on the BME280 for about 30 s.
 2. The next readings (one every 10 s) show `temperature_centi_c` rising: in the W3 log
-   lines and in the dashboard's latest-telemetry value. How much depends on the breakout
-   and the room. Expect a gradual rise of about a degree or more, not a jump.
+   lines and in the dashboard's live temperature and chart. On 2026-12-06 it rose from
+   27.4 to 32.0 °C. How much depends on the breakout and the room; it is a gradual rise,
+   not a jump.
 3. Take the finger away; it falls back over the next minute.
 4. **Point to make:** every one of those values was signed on the board and accepted with
    an increasing `seq`. The server stores exactly what the sensor measured.
@@ -164,7 +187,7 @@ py -m gateway.device_emulator --backend http://127.0.0.1:8000 --readings 3
 
 Expected: `ACK` for seq 1, 2 and 3; device `SIM-DEV-ZED-001` (Simulated).
 
-## 2. Replay attack: type `r` [board: not yet run]
+## 2. Replay attack: type `r` [board: verified 2026-12-06]
 
 **W3:** after at least one `ACK` in the current session, type `r` and press Enter. The
 gateway re-sends the last reading it forwarded, byte for byte.
@@ -178,7 +201,7 @@ OPERATOR REPLAY TEST: server answered 409 ERR_SEQUENCE_REPLAYED: rejected as exp
 ```
 
 - The board is not involved: nothing is written to the UART, and its next reading is ACKed.
-- Dashboard: `TELEMETRY_REJECTED_REPLAY` (CRITICAL, `ERR_SEQUENCE_REPLAYED`).
+- Dashboard: banner "BLOCKED Replay"; event `TELEMETRY_REJECTED_REPLAY` (CRITICAL, `ERR_SEQUENCE_REPLAYED`).
 - **Point to make:** the signature is valid, because these are the board's own bytes. The
   per-session sequence number is what stops the replay.
 - If W3 logs `nothing to replay`, a session renewal (new HELLO) has just cleared the stored
@@ -192,13 +215,13 @@ py -m gateway.device_emulator --backend http://127.0.0.1:8000 --readings 3 --rep
 
 Expected: the same three log lines for seq 2, plus `{'operator_replay_test': 'ERR_SEQUENCE_REPLAYED'}`.
 
-## 3. Tamper attack in transit: type `t` [board: not yet run]
+## 3. Tamper attack in transit: type `t` [board: verified 2026-12-06]
 
 **W3:** type `t` and press Enter. The **next** reading from the board, within about 10 s,
 gets +1000 centi-degC (+10.00 °C) added by the gateway **after** the board signed it. The
 gateway does not re-sign: it has no key and cannot sign.
 
-**Expected in W3** (values vary; e.g. 24.12 °C → 34.12 °C):
+**Expected in W3** (values vary; on 2026-12-06 it was 27.60 °C → 37.60 °C; the sample below is from a rehearsal):
 
 ```
 OPERATOR TAMPER TEST: armed; the next READING from the device will be altered by +10.00 C before forwarding
@@ -211,8 +234,9 @@ DEBUG # READING seq 6 rejected: ERR_INVALID_TELEMETRY_SIGNATURE (reading dropped
 ```
 
 - The board then continues without logging in again: the next reading (seq 7) is ACKed.
-- Dashboard: `TELEMETRY_REJECTED_SIGNATURE` (CRITICAL, `ERR_INVALID_TELEMETRY_SIGNATURE`).
-  The +10 °C value is not stored.
+- Dashboard: banner "BLOCKED Tampered reading"; event `TELEMETRY_REJECTED_SIGNATURE`
+  (CRITICAL, `ERR_INVALID_TELEMETRY_SIGNATURE`). The +10 °C value is not stored, so the
+  chart shows no spike.
 
 **Fallback (Simulated), W5:**
 
@@ -239,14 +263,16 @@ IMPOSTOR: signing with a freshly generated random key (public key ...), not the 
 IMPOSTOR: login rejected: ERR_INVALID_SIGNATURE for EVIDENCE
 ```
 
-- Dashboard: `VERIFY_FAILED_SIGNATURE` (CRITICAL, `ERR_INVALID_SIGNATURE`) for `ZED-PROTO-001`.
+- Dashboard: banner "BLOCKED Impostor"; event `VERIFY_FAILED_SIGNATURE` (CRITICAL,
+  `ERR_INVALID_SIGNATURE`) for `ZED-PROTO-001`. The firmware panel does not show the
+  impostor's claimed measurement, because its signature failed.
 - The impostor uses its own in-process gateway. The board's registration is unchanged
   and its readings keep being ACKed in W3.
 - If `ZED-PROTO-001` is not registered (for example without the board), the result is
   `ERR_UNKNOWN_DEVICE for HELLO` with event `CHALLENGE_REQUEST_REJECTED` (WARNING). Use
   `--device-id SIM-DEV-ZED-001` to impersonate the simulated device instead.
 
-## 5. Malicious firmware [board: not yet run]
+## 5. Malicious firmware [board: verified 2026-12-06]
 
 **Primary: the real board running `m7e_malicious` (runbook Stage 2b).**
 
@@ -257,7 +283,7 @@ IMPOSTOR: login rejected: ERR_INVALID_SIGNATURE for EVIDENCE
 
 It uses the same demo key and device id, so its signatures are valid. **Only the firmware
 measurement gives it away.** Do not re-register anything: the registered value stays
-`abb35b35…aee161`.
+`33ea1f43…a895`.
 
 **W4** (leave W3 running; this resets the board and reloads the bitstream):
 
@@ -265,15 +291,15 @@ measurement gives it away.** Do not re-register anything: the registered value s
 D:\2025.2\Vitis\bin\xsdb.bat D:\vitis_ws\scripts\run_m7e_on_board.tcl
 ```
 
-**Expected in W3** (from the M7e PC rehearsal; the login is retried about every 5–8 s):
+**Expected in W3** (the login is retried about every 5–8 s; on 2026-12-06, 17 of 17 attempts were rejected):
 
 ```
 DEBUG # MALICIOUS BUILD (M7e demo): adds +1000 centi-degC to every reading before signing
 DEBUG # m7b_auth boot: ZED-PROTO-001 built ...
-DEBUG # fw_measurement SHA-384 5e2a48d9620a62681ca9095cc27d6f4f8654394372c723e3976a0ec826050f7bd0bbb7c77a95a45eaa9ee3de1bcbd3f2
+DEBUG # fw_measurement SHA-384 33e23c52...42c30   (96 hex characters in the real log)
 RX {"type":"HELLO","device_id":"ZED-PROTO-001","proto":"UART_V1"}
 TX {"type":"CHALLENGE",...}
-RX {"type":"EVIDENCE",...,"firmware_measurement":"5e2a48d9...bd3f2",...}
+RX {"type":"EVIDENCE",...,"firmware_measurement":"33e23c52...42c30",...}
 HTTP POST /api/authentication/verify -> 401
 TX {"type":"ERROR","for":"EVIDENCE","code":"ERR_FIRMWARE_MISMATCH","seq":0}
 DEBUG # login failed: ERROR for EVIDENCE code ERR_FIRMWARE_MISMATCH
@@ -281,6 +307,8 @@ DEBUG # login failed: ERROR for EVIDENCE code ERR_FIRMWARE_MISMATCH
 
 **Dashboard:**
 
+- banner "BLOCKED Malicious firmware"; firmware integrity shows **MISMATCH** with the
+  reported `33e23c52…42c30`;
 - `VERIFY_FAILED_FIRMWARE` (CRITICAL, `ERR_FIRMWARE_MISMATCH`), one per attempt;
 - authentication history `REJECTED / ERR_FIRMWARE_MISMATCH`;
 - **no session and no new readings** for `ZED-PROTO-001`. The +10 °C values never
@@ -300,8 +328,8 @@ If the malicious login is **accepted**, stop the demo and report it. Either the 
 was loaded (the `# MALICIOUS BUILD` line must be present), or the device was re-registered
 with the malicious hash. See the runbook's Stage 2b table.
 
-**Fallback (Simulated):** in Command Center, click **Tampered Firmware** in the SECURITY
-TESTS panel. The server-side simulator sends valid evidence with an unapproved
+**Fallback (Simulated):** in Command Center, open **Simulator (lab tools)** and click
+**Tampered Firmware**. The server-side simulator sends valid evidence with an unapproved
 measurement. Expected message: "✗ Tampered Firmware Attack (Simulated): server rejected
 with ERR_FIRMWARE_MISMATCH." The event is `VERIFY_FAILED_FIRMWARE` (CRITICAL) for
 `SIM-DEV-ZED-001`.
@@ -323,7 +351,8 @@ UNAUTHENTICATED POST: reason code ERR_MISSING_SESSION_TOKEN (from the server aud
 UNAUTHENTICATED POST: server message: Authentication required: missing 'X-Device-Session-Token' or 'Authorization: Bearer <token>' header.
 ```
 
-- Dashboard: `SENSOR_UNAUTHORIZED` (CRITICAL, `ERR_MISSING_SESSION_TOKEN`). No reading is stored.
+- Dashboard: banner "BLOCKED No session"; event `SENSOR_UNAUTHORIZED` (CRITICAL,
+  `ERR_MISSING_SESSION_TOKEN`). No reading is stored.
 - The reading is well-formed and correctly signed (with a throw-away key). The rejection
   is about the missing session, not the format; a format error would be 422.
 - The script reads the reason code back from the security event log. If the server
@@ -332,12 +361,13 @@ UNAUTHENTICATED POST: server message: Authentication required: missing 'X-Device
 
 ## 7. Expired session (Simulated)
 
-**Dashboard:** in Command Center, click **Expired Session** in the SECURITY TESTS panel. The
-simulator logs in, moves the session's expiry into the past, then sends a reading.
+**Dashboard:** in Command Center, open **Simulator (lab tools)** and click **Expired
+Session**. The simulator logs in, moves the session's expiry into the past, then sends a reading.
 
 **Expected:**
 
-- Message: "✗ Expired Session (Simulated): server rejected with ERR_SESSION_EXPIRED."
+- Message (inside the lab section): "✗ Expired Session (Simulated): server rejected with
+  ERR_SESSION_EXPIRED." Banner: "BLOCKED Expired session" with a Simulated tag.
 - Events: `SIMULATOR_SESSION_FORCED_EXPIRY` (INFO, `SIMULATED_EXPIRY`), then
   `SENSOR_UNAUTHORIZED` (WARNING, `ERR_SESSION_EXPIRED`).
 
@@ -348,7 +378,7 @@ in again and restart at seq 1.
 ## 8. Wrap-up: Security Events view
 
 Open **Security Events** (shield icon in the dock). Newest first, it should show the
-whole story:
+whole story. The threat counter above it sums the refusals since you pressed Reset:
 
 | Step | Event | Severity | Reason code | Device |
 |---|---|---|---|---|
@@ -373,5 +403,3 @@ than looking for them.
 - **Database:** the `ZED-PROTO-001` registration and today's rows stay in
   `backend\secure_auth.db`. Restore your backup if you made one.
 - **Logs to keep:** `D:\vitis_ws\logs\gateway_board.log` and dashboard screenshots.
-- **After the board test:** if every board step behaved as expected, replace the
-  **[board: not yet run]** labels and the status note at the top.

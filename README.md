@@ -2,8 +2,8 @@
 
 Prototype secure device authentication system for a Zynq-7000 ZedBoard. Ed25519 challenge-response authentication with replay protection; sensor readings accepted only from authenticated sessions. Hardware path (in progress): BME280 temperature sensor and a Caliptra-derived SHA-512/384 hash accelerator in the FPGA fabric. Keys are currently held in software.
 
-> **Hardware path (in progress):** Digilent ZedBoard (Zynq-7000 XC7Z020) with a BME280 temperature sensor and a Caliptra-derived SHA-512/384 hash accelerator in the FPGA fabric. Keys are currently held in software.
-> **Current status:** the dashboard and tests use a simulated device (`SIM-DEV-ZED-001`, labelled Simulated) whose demo key is held by a server-side simulator. No ZedBoard data is connected yet.
+> **Hardware:** Digilent ZedBoard (Zynq-7000 XC7Z020) with a BME280 temperature sensor and a Caliptra-derived SHA-512/384 hash accelerator in the FPGA fabric. Keys are held in software (a compiled-in demo key).
+> **Current status:** verified on the real board (Phase 2C, 2026-12-06): the board (`ZED-PROTO-001`, labelled ZedBoard Prototype) logs in and sends signed readings through the UART gateway. The tests and the dashboard's lab tools also use a simulated device (`SIM-DEV-ZED-001`, labelled Simulated) whose demo key is held by a server-side simulator.
 
 ---
 
@@ -219,16 +219,27 @@ python -m gateway.register_zedboard --device-file zedboard_device.json
 
 ## 8. Roadmap
 
-**Done in software (not yet run against the real board)**
-- UART→HTTP gateway (`gateway/uart_gateway.py`) and device emulator (`gateway/device_emulator.py`),
-  tested end to end with the emulator over an in-process pipe.
-- Registration tool for the board as a `ZEDBOARD_PROTOTYPE` device (`gateway/register_zedboard.py`).
-- Operator replay and tamper tests in the gateway (docs/PROTOCOL.md 7.6, 7.7); impostor mode in
-  the device emulator; `scripts/demo_unauthenticated_post.py`; demo sequence in `docs/DEMO_SCRIPT.md`.
+**Verified on the real board (Phase 2C, 2026-12-06)**
+- Cortex-A9 firmware implementing UART_V1, AUTH_V2 and SENSOR_V2 on the ZedBoard, registered as
+  `ZED-PROTO-001` (`ZEDBOARD_PROTOTYPE`) with `gateway/register_zedboard.py`.
+- Firmware measurement computed by the Caliptra-derived SHA-512/384 accelerator in the FPGA fabric
+  (not a full Caliptra RoT) and reported in the signed login: honest build `33ea1f43…a895`.
+- Login and signed BME280 readings accepted through `gateway/uart_gateway.py` (finger test:
+  27.4 → 32.0 °C).
+- Malicious firmware build (`33e23c52…42c30`): 17 of 17 logins rejected with `ERR_FIRMWARE_MISMATCH`.
+- Gateway operator tests: replay rejected with `ERR_SEQUENCE_REPLAYED`; tamper (27.60 → 37.60 °C)
+  rejected with `ERR_INVALID_TELEMETRY_SIGNATURE` and not stored.
+- Link loss followed by an automatic re-login.
 
-**In progress**
-- Caliptra-derived SHA-512/384 hash accelerator in the FPGA fabric (not a full Caliptra RoT).
-- BME280 temperature sensor read by FPGA logic; Cortex-A9 firmware sends readings over UART.
+**Also done in software**
+- Device emulator with impostor mode, `scripts/demo_unauthenticated_post.py`, and the demo sequence
+  in `docs/DEMO_SCRIPT.md`.
+- Presentation dashboard: live temperature chart, real latest-login strip, firmware integrity
+  panel, BLOCKED banner and threat counter, full-screen `#present` mode.
 
-**Planned**
-- Cortex-A9 firmware implementing UART_V1, AUTH_V2 and SENSOR_V2, checked against the test vectors in `docs/PROTOCOL.md`.
+**Known issue**
+- After a gateway restart the board can get stuck on a garbled line. Demo rule: after restarting
+  the gateway, always reload the board firmware.
+
+**Not done**
+- Keys are held in software (a compiled-in demo key); there is no protected key storage.
