@@ -17,6 +17,7 @@ import type { ProtocolRun } from '../demo';
 import type { DashboardData } from '../useDashboardData';
 import { OfflineNotice } from './OfflineNotice';
 import { DeviceCards } from './DeviceCards';
+import { TemperatureCard } from './TemperatureCard';
 import { clock } from '../present';
 
 interface CommandCenterProps {
@@ -171,6 +172,12 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ view = 'auth', dat
 
       <div className={online === false ? 'is-stale' : ''}>
       <DeviceCards data={data} />
+
+      {view !== 'security' && (
+        <section className="calm-card" style={{ padding: '24px 28px', marginBottom: '40px' }}>
+          <TemperatureCard device={selectedDevice} readings={readings} nowS={lastUpdated ?? 0} />
+        </section>
+      )}
 
       {/* ================================================================= */}
       {/* MAIN OPERATIONAL SPLIT LAYOUT                                     */}
@@ -478,9 +485,9 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ view = 'auth', dat
                     </td>
                   </tr>
                 ) : (
-                  readings.slice(0, 5).map(r => (
+                  readings.slice(0, 8).map(r => (
                     <tr key={r.id}>
-                      <td className="font-mono" style={{ color: '#F5F5F5' }}>{r.device_id}</td>
+                      <td className="font-mono" style={{ color: '#F5F5F5', whiteSpace: 'nowrap' }}>{r.device_id}</td>
                       <td><span className={badgeClassFor(r.is_simulated)}>{sourceLabelFor(r.is_simulated)}</span></td>
                       <td style={{ color: '#10B981', fontWeight: 500 }}>
                         {r.temperature_centi_c !== null ? (r.temperature_centi_c / 100).toFixed(2) : r.temperature_celsius.toFixed(1)} °C
