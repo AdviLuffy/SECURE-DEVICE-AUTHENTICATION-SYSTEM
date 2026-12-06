@@ -137,6 +137,15 @@ class ReplayProtectionManager:
                 return dict(row)
         return None
 
+    def get_latest_challenge(self, device_id: str) -> Optional[Dict[str, Any]]:
+        """Read-only: the most recent challenge issued for `device_id`."""
+        with self._get_connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM challenges WHERE device_id = ? ORDER BY created_at DESC LIMIT 1",
+                (device_id,)
+            ).fetchone()
+            return dict(row) if row else None
+
     def purge_old_challenges(self, max_age_seconds: int = 86400):
         cutoff = time.time() - max_age_seconds
         with self._lock:

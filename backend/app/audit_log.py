@@ -165,5 +165,41 @@ class AuditLogger:
                 history.append(item)
             return history
 
+    # -- read-only helpers for the dashboard (presentation endpoints) --------------
+    def get_latest_auth_attempt(self, device_id: str) -> Optional[Dict[str, Any]]:
+        with self._get_connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM auth_history WHERE device_id = ? ORDER BY timestamp DESC LIMIT 1",
+                (device_id,)
+            ).fetchone()
+            return dict(row) if row else None
+
+    def get_latest_attempt_with_reasons(self, device_id: str, reason_codes) -> Optional[Dict[str, Any]]:
+        """Latest attempt that succeeded or was rejected with one of `reason_codes`."""
+        codes = list(reason_codes)
+        placeholders = ",".join("?" for _ in codes) or "NULL"
+        with self._get_connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM auth_history WHERE device_id = ? AND "
+                f"(outcome = 'SUCCESS' OR reason_code IN ({placeholders})) "
+                "ORDER BY timestamp DESC LIMIT 1",
+                (device_id, *codes)
+            ).fetchone()
+            return dict(row) if row else None
+
+    def count_events_by_type(self, event_types, since: Optional[float] = None) -> List[Dict[str, Any]]:
+        """Counts of security events grouped by (event_type, reason_code)."""
+        types = list(event_types)
+        placeholders = ",".join("?" for _ in types) or "NULL"
+        sql = (f"SELECT event_type, reason_code, COUNT(*) AS count FROM security_events "
+               f"WHERE event_type IN ({placeholders})")
+        params: List[Any] = list(types)
+        if since is not None:
+            sql += " AND timestamp >= ?"
+            params.append(since)
+        sql += " GROUP BY event_type, reason_code ORDER BY count DESC, event_type"
+        with self._get_connection() as conn:
+            return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
 
 audit_logger = AuditLogger()

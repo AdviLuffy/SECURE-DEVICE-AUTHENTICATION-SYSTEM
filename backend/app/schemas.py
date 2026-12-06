@@ -182,3 +182,64 @@ class HealthResponse(BaseModel):
     timestamp: float
     hardware_status: str
     devices_by_hardware_type: Dict[str, int]
+
+
+# -- Read-only presentation endpoints (dashboard) -------------------------------------
+
+class LatestChallenge(BaseModel):
+    nonce_prefix: str          # first 16 hex characters only
+    issued_at: float
+    expires_at: float
+    used: bool
+    consumed_at: Optional[float] = None
+
+
+class LatestAttempt(BaseModel):
+    timestamp: float
+    outcome: str
+    reason_code: Optional[str] = None
+    # True when the evidence signature was verified (success, or a rejection that
+    # happens after the signature check). Only then is a reported measurement trusted.
+    signature_verified: bool
+
+
+class LatestSession(BaseModel):
+    session_id: Optional[str] = None   # public SENSOR_V2 binding id
+    token_prefix: str                  # non-secret display prefix; never the token or its hash
+    created_at: float
+    expires_at: float
+    revoked: bool
+    active: bool
+    last_seq: int
+
+
+class TrustedMeasurement(BaseModel):
+    value: str
+    timestamp: float
+    matches_expected: bool
+
+
+class LatestLoginResponse(BaseModel):
+    device_id: str
+    hardware_type: str
+    is_simulated: bool
+    expected_measurement: str
+    expected_measurement_alg: str
+    challenge: Optional[LatestChallenge] = None
+    attempt: Optional[LatestAttempt] = None
+    session: Optional[LatestSession] = None
+    # Latest firmware measurement from an attempt whose signature was verified.
+    trusted_measurement: Optional[TrustedMeasurement] = None
+
+
+class BlockedCount(BaseModel):
+    event_type: str
+    reason_code: Optional[str] = None
+    count: int
+
+
+class BlockedSummaryResponse(BaseModel):
+    since: Optional[float] = None
+    total: int
+    all_time_total: int
+    counts: List[BlockedCount]

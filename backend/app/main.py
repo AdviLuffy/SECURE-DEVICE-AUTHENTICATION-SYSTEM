@@ -34,7 +34,9 @@ from app.schemas import (
     SensorReadingResponse,
     SecurityEventResponse,
     AuthenticationHistoryResponse,
-    HealthResponse
+    HealthResponse,
+    LatestLoginResponse,
+    BlockedSummaryResponse,
 )
 from app.device_registry import (
     device_registry,
@@ -45,7 +47,7 @@ from app.device_registry import (
     DEMO_DEVICE_ID,
 )
 from app.replay_protection import replay_manager
-from app.authentication_service import auth_service
+from app.authentication_service import auth_service, REJECTIONS_AFTER_SIGNATURE_CHECK
 from app.sensor_service import sensor_service
 from app.audit_log import audit_logger
 
@@ -482,6 +484,114 @@ def revoke_session(
         details={"session_prefix": session_token[:12] + "...", "revoked_by": "admin" if is_admin else "owner"}
     )
     return {"status": "SUCCESS", "message": "Session token revoked successfully."}
+
+
+# -------------------------------------------------------------------------
+# READ-ONLY PRESENTATION ENDPOINTS (dashboard)
+# -------------------------------------------------------------------------
+
+# Security events that record something being refused (counted as "blocked").
+BLOCKED_EVENT_TYPES = (
+    "CHALLENGE_REQUEST_REJECTED",
+    "VERIFY_FAILED_UNKNOWN_DEVICE", "VERIFY_FAILED_DEVICE_REVOKED", "VERIFY_FAILED_REPLAY_PROTECTION",
+    "VERIFY_FAILED_SIGNATURE", "VERIFY_FAILED_TIMESTAMP", "VERIFY_FAILED_FIRMWARE",
+    "SENSOR_UNAUTHORIZED",
+    "TELEMETRY_REJECTED_BINDING", "TELEMETRY_REJECTED_SIGNATURE", "TELEMETRY_REJECTED_TIMESTAMP",
+    "TELEMETRY_REJECTED_RANGE", "TELEMETRY_REJECTED_REPLAY", "TELEMETRY_REJECTED_OUT_OF_ORDER",
+    "REGISTRY_UNAUTHORIZED_ATTEMPT", "UNAUTHORIZED_REVOCATION_ATTEMPT", "SIMULATOR_ACCESS_DENIED",
+)
+
+
+def _require_read_access(x_admin_api_key, x_device_session_token, authorization) -> None:
+    authorized, _ = _verify_telemetry_access(
+        x_admin_api_key=x_admin_api_key,
+        x_device_session_token=x_device_session_token,
+        authorization=authorization
+    )
+    if not authorized:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Unauthorized: valid session token or administrative credentials required."
+        )
+
+
+@app.get("/api/devices/{device_id}/latest-login", response_model=LatestLoginResponse)
+def get_latest_login(
+    device_id: str,
+    x_admin_api_key: Optional[str] = Header(None, alias="X-Admin-API-Key"),
+    x_device_session_token: Optional[str] = Header(None, alias="X-Device-Session-Token"),
+    authorization: Optional[str] = Header(None)
+):
+    """Read-only: the device's latest challenge, login attempt and session, plus the latest
+    firmware measurement from an attempt whose signature was verified."""
+    _require_read_access(x_admin_api_key, x_device_session_token, authorization)
+    device = device_registry.get_device(device_id)
+    if not device:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Device not found.")
+
+    now = time.time()
+    expected = device["expected_firmware_hash"]
+
+    challenge = None
+    ch = replay_manager.get_latest_challenge(device_id)
+    if ch:
+        challenge = {"nonce_prefix": ch["nonce"][:16], "issued_at": ch["created_at"],
+                     "expires_at": ch["expires_at"], "used": bool(ch["is_used"]),
+                     "consumed_at": ch.get("consumed_at")}
+
+    attempt = None
+    at = audit_logger.get_latest_auth_attempt(device_id)
+    if at:
+        attempt = {"timestamp": at["timestamp"], "outcome": at["outcome"], "reason_code": at["reason_code"],
+                   "signature_verified": at["outcome"] == "SUCCESS"
+                   or at["reason_code"] in REJECTIONS_AFTER_SIGNATURE_CHECK}
+
+    session = None
+    se = sensor_service.get_latest_session(device_id)
+    if se:
+        revoked = bool(se["is_revoked"])
+        session = {"session_id": se.get("session_id"), "token_prefix": se["token_prefix"],
+                   "created_at": se["created_at"], "expires_at": se["expires_at"], "revoked": revoked,
+                   "active": (not revoked) and se["expires_at"] > now, "last_seq": int(se.get("last_seq") or 0)}
+
+    trusted = None
+    tm = audit_logger.get_latest_attempt_with_reasons(device_id, REJECTIONS_AFTER_SIGNATURE_CHECK)
+    if tm and tm.get("firmware_measurement"):
+        value = tm["firmware_measurement"]
+        trusted = {"value": value, "timestamp": tm["timestamp"],
+                   "matches_expected": value.strip().lower() == expected.strip().lower()}
+
+    hw_type = device.get("hardware_type") or "SIMULATED"
+    return LatestLoginResponse(
+        device_id=device_id,
+        hardware_type=hw_type,
+        is_simulated=hardware.is_simulated(hw_type),
+        expected_measurement=expected,
+        expected_measurement_alg=measurement_alg_of(expected),
+        challenge=challenge,
+        attempt=attempt,
+        session=session,
+        trusted_measurement=trusted,
+    )
+
+
+@app.get("/api/security/blocked-summary", response_model=BlockedSummaryResponse)
+def get_blocked_summary(
+    since: Optional[float] = Query(None, ge=0, description="Unix time; count only events at or after it"),
+    x_admin_api_key: Optional[str] = Header(None, alias="X-Admin-API-Key"),
+    x_device_session_token: Optional[str] = Header(None, alias="X-Device-Session-Token"),
+    authorization: Optional[str] = Header(None)
+):
+    """Read-only: counts of refused requests (security events), grouped by type and reason."""
+    _require_read_access(x_admin_api_key, x_device_session_token, authorization)
+    counts = audit_logger.count_events_by_type(BLOCKED_EVENT_TYPES, since=since)
+    all_time = counts if since is None else audit_logger.count_events_by_type(BLOCKED_EVENT_TYPES)
+    return BlockedSummaryResponse(
+        since=since,
+        total=sum(c["count"] for c in counts),
+        all_time_total=sum(c["count"] for c in all_time),
+        counts=counts,
+    )
 
 
 # -------------------------------------------------------------------------

@@ -25,6 +25,12 @@ def timestamp_within_window(timestamp: int, server_now: int) -> bool:
     return abs(timestamp - server_now) <= AUTH_TIMESTAMP_MAX_DRIFT_SECONDS
 
 
+# Rejections that happen only AFTER the evidence signature was verified (see the order of
+# checks in verify_device_evidence). A firmware measurement from such an attempt was signed
+# by the device's registered key; one from any other rejected attempt was not.
+REJECTIONS_AFTER_SIGNATURE_CHECK = ("ERR_TIMESTAMP_OUT_OF_RANGE", "ERR_FIRMWARE_MISMATCH")
+
+
 class AuthenticationService:
     def verify_device_evidence(
         self,

@@ -348,6 +348,19 @@ class SensorService:
         }
         return True, "SUCCESS", reading
 
+    def get_latest_session(self, device_id: str) -> Optional[Dict[str, Any]]:
+        """Read-only: public fields of the device's most recent session (no token hash)."""
+        conn = self._get_connection()
+        try:
+            row = conn.execute(
+                "SELECT session_id, token_prefix, created_at, expires_at, is_revoked, last_seq "
+                "FROM device_sessions WHERE device_id = ? ORDER BY created_at DESC LIMIT 1",
+                (device_id,)
+            ).fetchone()
+            return dict(row) if row else None
+        finally:
+            conn.close()
+
     def get_readings(self, limit: int = 50, device_id: Optional[str] = None) -> List[Dict[str, Any]]:
         with self._get_connection() as conn:
             if device_id:
