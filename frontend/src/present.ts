@@ -132,3 +132,7 @@ export function countdown(seconds: number): string {
   const s = Math.max(0, Math.round(seconds));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
+
+/** Plain-word title for a reason code alone (login strip), or null. */
+export const reasonTitle = (reasonCode: string | null): string | null =>
+  (reasonCode && BY_REASON[reasonCode]?.title) || null;

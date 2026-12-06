@@ -1,6 +1,6 @@
 // Pure helpers that turn a /api/simulator/execute response into what the dashboard
-// shows: the live Nonce -> Evidence -> Verify -> Authorize strip, the firmware
-// comparison, and the outcome banner. Values always come from the real response.
+// shows in the simulator lab: the Nonce -> Evidence -> Verify -> Authorize strip and
+// the outcome banner. Values always come from the real response.
 
 import type { AuthenticationEvidence, VerificationResult } from './types';
 
@@ -36,11 +36,4 @@ export function outcomeOf(label: string, res: any): ScenarioOutcome {
   const sessionPrefix: string | null =
     res.session_token_prefix ?? result?.session_token_prefix ?? null;
   return { ok, reasonCode, run, sessionPrefix };
-}
-
-export type FirmwareMatch = 'MATCH' | 'MISMATCH' | 'NONE';
-
-export function compareFirmware(submitted?: string | null, expected?: string | null): FirmwareMatch {
-  if (!submitted || !expected) return 'NONE';
-  return submitted.trim().toLowerCase() === expected.trim().toLowerCase() ? 'MATCH' : 'MISMATCH';
 }

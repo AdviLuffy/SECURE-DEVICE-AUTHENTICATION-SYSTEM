@@ -12,12 +12,14 @@ import {
 import { api } from '../api';
 import type { VerificationResult, SensorReading } from '../types';
 import { badgeClassFor, sourceLabelFor } from '../hardware';
-import { outcomeOf, shorten, compareFirmware } from '../demo';
+import { outcomeOf, shorten } from '../demo';
 import type { ProtocolRun } from '../demo';
 import type { DashboardData } from '../useDashboardData';
 import { OfflineNotice } from './OfflineNotice';
 import { DeviceCards } from './DeviceCards';
 import { TemperatureCard } from './TemperatureCard';
+import { FirmwarePanel } from './FirmwarePanel';
+import { LoginStrip } from './LoginStrip';
 import { clock } from '../present';
 
 interface CommandCenterProps {
@@ -98,10 +100,6 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ view = 'auth', dat
     }
   };
 
-  const currentDevObj = selectedDevice;
-  const fwSubmitted = lastRun?.evidence?.firmware_measurement ?? null;
-  const fwExpected = currentDevObj?.expected_firmware_hash ?? null;
-  const fwMatch = compareFirmware(fwSubmitted, fwExpected);
   const runResult = lastRun?.result ?? null;
   const runSourceLabel = runResult?.is_simulated === false ? 'ZedBoard Prototype' : 'Simulated';
 
@@ -177,6 +175,17 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ view = 'auth', dat
         <section className="calm-card" style={{ padding: '24px 28px', marginBottom: '40px' }}>
           <TemperatureCard device={selectedDevice} readings={readings} nowS={lastUpdated ?? 0} />
         </section>
+      )}
+
+      {view !== 'security' && (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(12, 1fr)', gap: '32px', marginBottom: '48px' }}>
+          <section style={{ gridColumn: 'span 7' }}>
+            <LoginStrip login={data.latestLogin} nowS={lastUpdated ?? 0} />
+          </section>
+          <section style={{ gridColumn: 'span 5' }}>
+            <FirmwarePanel login={data.latestLogin} />
+          </section>
+        </div>
       )}
 
       {/* ================================================================= */}
@@ -504,63 +513,6 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ view = 'auth', dat
                 )}
               </tbody>
             </table>
-          </div>
-
-          {/* Firmware Integrity Section */}
-          <div style={{ borderTop: '1px solid #1A1A1A', paddingTop: '24px' }}>
-            <div style={{ paddingBottom: '12px', marginBottom: '16px' }}>
-              <div style={{ fontSize: '10px', letterSpacing: '0.14em', textTransform: 'uppercase', color: '#686868', marginBottom: '4px' }}>
-                INTEGRITY ATTESTATION
-              </div>
-              <h2 style={{ fontSize: '18px', fontWeight: 600, color: '#F5F5F5' }}>
-                Firmware Integrity
-              </h2>
-              <div style={{ fontSize: '12px', color: '#777', marginTop: '2px' }}>
-                SHA-384 measurement checked against server policy (AUTH_V2)
-              </div>
-            </div>
-
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '10px' }}>
-              <div>
-                <div style={{ fontSize: '10px', color: '#555', textTransform: 'uppercase', marginBottom: '4px' }}>
-                  Submitted (last run)
-                </div>
-                <div className="code-inline" title={fwSubmitted ?? ''} style={{ color: fwMatch === 'MISMATCH' ? '#EF4444' : '#DDD', wordBreak: 'break-all' }}>
-                  {fwSubmitted ? shorten(fwSubmitted, 20) : 'No submission yet'}
-                </div>
-              </div>
-              <div>
-                <div style={{ fontSize: '10px', color: '#555', textTransform: 'uppercase', marginBottom: '4px' }}>
-                  Expected (server policy)
-                </div>
-                <div className="code-inline" title={fwExpected ?? ''} style={{ color: '#10B981', wordBreak: 'break-all' }}>
-                  {fwExpected ? shorten(fwExpected, 20) : 'Loading...'}
-                </div>
-                {currentDevObj && currentDevObj.expected_measurement_alg !== 'SHA-384' && (
-                  <span className="badge badge-warning" style={{ marginTop: '4px' }}>
-                    {currentDevObj.expected_measurement_alg}: re-register to log in
-                  </span>
-                )}
-              </div>
-            </div>
-            <div style={{ marginBottom: '14px' }} data-firmware-check={fwMatch}>
-              {fwMatch === 'NONE' ? (
-                <span className="badge badge-inactive">No comparison yet</span>
-              ) : (
-                <span className={`badge ${fwMatch === 'MATCH' ? 'badge-verified' : 'badge-rejected'}`}>{fwMatch}</span>
-              )}
-              {lastRun && (
-                <span className={badgeClassFor(runResult?.is_simulated)} style={{ marginLeft: '6px' }}>{runSourceLabel}</span>
-              )}
-            </div>
-
-            {/* Hardware Limitation Notice */}
-            <div className="disclaimer-box" style={{ fontSize: '11px', padding: '12px 14px' }}>
-              <AlertTriangle size={15} style={{ color: '#888', flexShrink: 0, marginTop: '1px' }} />
-              <div>
-                <strong style={{ color: '#CCC' }}>Firmware measurement:</strong> In this prototype the simulated device reports a SHA-384 firmware measurement computed in software. <strong>Planned:</strong> measurement from the Caliptra-derived SHA-512/384 accelerator in the ZedBoard's FPGA fabric.
-              </div>
-            </div>
           </div>
 
         </div>
