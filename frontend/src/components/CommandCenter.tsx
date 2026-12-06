@@ -20,7 +20,9 @@ import { DeviceCards } from './DeviceCards';
 import { TemperatureCard } from './TemperatureCard';
 import { FirmwarePanel } from './FirmwarePanel';
 import { LoginStrip } from './LoginStrip';
-import { clock } from '../present';
+import { BlockedBanner } from './BlockedBanner';
+import { ThreatCounter } from './ThreatCounter';
+import { attackName, clock, reasonTitle } from '../present';
 
 interface CommandCenterProps {
   /** Which dock view to show: the authentication workflow or the security audit trail. */
@@ -168,8 +170,14 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ view = 'auth', dat
         </div>
       )}
 
+      <BlockedBanner alerts={data.alerts} events={events} devices={data.devices} />
+
       <div className={online === false ? 'is-stale' : ''}>
       <DeviceCards data={data} />
+
+      <section className="calm-card" style={{ padding: '18px 24px', marginBottom: '40px' }}>
+        <ThreatCounter summary={data.summary} counterSince={data.counterSince} onReset={data.resetCounter} />
+      </section>
 
       {view !== 'security' && (
         <section className="calm-card" style={{ padding: '24px 28px', marginBottom: '40px' }}>
@@ -593,7 +601,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ view = 'auth', dat
                   </td>
                 </tr>
               ) : (
-                events.slice(0, 15).map(e => (
+                events.map(e => (
                   <tr key={e.id}>
                     <td className="font-mono" style={{ fontSize: '11px', color: '#F5F5F5' }}>{e.event_type}</td>
                     <td>
@@ -607,8 +615,16 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ view = 'auth', dat
                     <td className="font-mono" style={{ fontSize: '11px', color: '#888' }}>
                       {e.device_id || '—'}
                     </td>
-                    <td className="font-mono" style={{ fontSize: '10px', color: '#777' }}>
-                      {e.reason_code || '—'}
+                    <td style={{ fontSize: '11px', color: '#777' }}>
+                      {(() => {
+                        const name = attackName(e.event_type, e.reason_code);
+                        return (
+                          <>
+                            {name && <div style={{ color: '#FCA5A5', fontWeight: 500 }}>{name.title}</div>}
+                            <div className="font-mono" style={{ fontSize: '10px' }}>{e.reason_code || '—'}</div>
+                          </>
+                        );
+                      })()}
                     </td>
                     <td style={{ fontSize: '10px', color: '#555' }}>
                       {new Date(e.timestamp * 1000).toLocaleTimeString()}
@@ -640,7 +656,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ view = 'auth', dat
                   </td>
                 </tr>
               ) : (
-                authHistory.slice(0, 15).map(h => (
+                authHistory.map(h => (
                   <tr key={h.id}>
                     <td className="font-mono" style={{ fontSize: '11px', color: '#F5F5F5' }}>{h.device_id}</td>
                     <td>
@@ -652,12 +668,20 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ view = 'auth', dat
                       </div>
                     </td>
                     <td>
-                      <span style={{ fontSize: '11px', color: h.firmware_verified ? '#10B981' : '#EF4444' }}>
-                        {h.firmware_verified ? 'Verified' : 'Mismatch'}
-                      </span>
+                      {/* The firmware is only compared after the signature and timestamp checks pass. */}
+                      {h.firmware_verified ? (
+                        <span style={{ fontSize: '11px', color: '#10B981' }}>Verified</span>
+                      ) : h.reason_code === 'ERR_FIRMWARE_MISMATCH' ? (
+                        <span style={{ fontSize: '11px', color: '#EF4444' }}>Mismatch</span>
+                      ) : (
+                        <span style={{ fontSize: '11px', color: '#666' }}>Not checked</span>
+                      )}
                     </td>
-                    <td className="font-mono" style={{ fontSize: '10px', color: '#777' }}>
-                      {h.reason_code || '—'}
+                    <td style={{ fontSize: '11px', color: '#777' }}>
+                      {reasonTitle(h.reason_code) && (
+                        <div style={{ color: '#FCA5A5', fontWeight: 500 }}>{reasonTitle(h.reason_code)}</div>
+                      )}
+                      <div className="font-mono" style={{ fontSize: '10px' }}>{h.reason_code || '—'}</div>
                     </td>
                     <td style={{ fontSize: '10px', color: '#555' }}>
                       {new Date(h.timestamp * 1000).toLocaleTimeString()}
