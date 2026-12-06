@@ -595,3 +595,17 @@ body {
   to { opacity: 1; margin-top: 0; }
 }
 .banner-in { animation: banner-in 0.25s ease-out; }
+.lab-toggle {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  background: none;
+  border: none;
+  padding: 0;
+  color: #888;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.lab-toggle:hover span:first-of-type { color: #F5F5F5; }
