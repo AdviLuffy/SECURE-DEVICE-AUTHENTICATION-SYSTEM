@@ -16,10 +16,12 @@ interface Props {
   large?: boolean;
   /** 'fixed' floats under the top bar; 'inline' stays in the page flow. */
   placement?: 'fixed' | 'inline';
+  /** Distance from the top of the window when fixed. */
+  top?: string;
 }
 
 /** Red BLOCKED banner for the newest refusal seen since the page opened. */
-export const BlockedBanner: React.FC<Props> = ({ alerts, events, devices, large = false, placement = 'fixed' }) => {
+export const BlockedBanner: React.FC<Props> = ({ alerts, events, devices, large = false, placement = 'fixed', top = '64px' }) => {
   const nowS = useNow(1000);
   const newest = alerts[0];
   if (!newest) return null;
@@ -41,7 +43,7 @@ export const BlockedBanner: React.FC<Props> = ({ alerts, events, devices, large 
       className="banner-in"
       style={{
         ...(placement === 'fixed'
-          ? { position: 'fixed', top: '64px', left: '50%', transform: 'translateX(-50%)', zIndex: 950, width: 'min(920px, calc(100vw - 32px))' }
+          ? { position: 'fixed', top, left: '50%', transform: 'translateX(-50%)', zIndex: 950, width: 'min(920px, calc(100vw - 32px))' }
           : { width: '100%' }),
         display: 'flex', alignItems: 'center', gap: large ? '20px' : '14px',
         padding: large ? '20px 28px' : '14px 20px', borderRadius: '8px',

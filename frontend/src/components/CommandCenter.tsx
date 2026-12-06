@@ -17,6 +17,7 @@ import type { ProtocolRun } from '../demo';
 import type { DashboardData } from '../useDashboardData';
 import { OfflineNotice } from './OfflineNotice';
 import { DeviceCards } from './DeviceCards';
+import { DeviceSwitcher } from './DeviceSwitcher';
 import { TemperatureCard } from './TemperatureCard';
 import { FirmwarePanel } from './FirmwarePanel';
 import { LoginStrip } from './LoginStrip';
@@ -119,10 +120,13 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ view = 'auth', dat
             <span className="section-num">{view === 'security' ? 'SECURITY OPERATIONS / 02' : 'SECURITY OPERATIONS / 01'}</span>
             <div className="accent-line-left" />
           </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '18px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+          <DeviceSwitcher devices={data.devices} selectedId={data.selectedId} onSelect={data.selectDevice} />
           <span data-updated style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '11px', color: '#666' }}>
             <span className={`status-dot ${online === false ? 'status-dot-amber' : online ? 'status-dot-green' : 'status-dot-grey'}`} />
             {lastUpdated ? `updated ${clock(lastUpdated)}` : 'connecting…'}
           </span>
+          </div>
         </div>
 
         {/* Editorial Heading */}

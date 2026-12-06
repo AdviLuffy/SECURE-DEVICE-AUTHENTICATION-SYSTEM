@@ -1,17 +1,26 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Home,
   Activity,
   Key,
   Shield,
   Layers,
-  Cpu
+  Cpu,
+  Monitor
 } from 'lucide-react';
 import { LandingPage } from './components/LandingPage';
 import { CommandCenter } from './components/CommandCenter';
+import { PresentationMode } from './components/PresentationMode';
 import { useDashboardData } from './useDashboardData';
 
 type DockSection = 'home' | 'overview' | 'auth' | 'security' | 'architecture';
+
+/** '#present' or '#present?device=ZED-PROTO-001' opens presentation mode. */
+function parsePresentHash(hash: string): { present: boolean; device: string | null } {
+  const m = /^#present(?:\?(.*))?$/.exec(hash);
+  if (!m) return { present: false, device: null };
+  return { present: true, device: new URLSearchParams(m[1] ?? '').get('device') };
+}
 
 /** Top-bar API pill: green LIVE, calm amber OFFLINE, grey while the first poll runs. */
 const ApiPill: React.FC<{ online: boolean | null }> = ({ online }) => {
@@ -35,8 +44,27 @@ const ApiPill: React.FC<{ online: boolean | null }> = ({ online }) => {
 export const App: React.FC = () => {
   const [activeView, setActiveView] = useState<'landing' | 'command'>('landing');
   const [activeDockSection, setActiveDockSection] = useState<DockSection>('home');
-  const data = useDashboardData();
-  const { health } = data;
+  const [route, setRoute] = useState(() => parsePresentHash(window.location.hash));
+  const data = useDashboardData(route.device);
+  const { health, selectDevice } = data;
+
+  useEffect(() => {
+    const onHash = () => {
+      const next = parsePresentHash(window.location.hash);
+      setRoute(next);
+      if (next.device) selectDevice(next.device);
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, [selectDevice]);
+
+  const exitPresentation = useCallback(() => {
+    // Drop the hash without adding a history entry, then show the Command Center.
+    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    setRoute({ present: false, device: null });
+    setActiveView('command');
+    setActiveDockSection('auth');
+  }, []);
 
   const navigateTo = (view: 'landing' | 'command', sectionId?: string, dockItem?: DockSection) => {
     setActiveView(view);
@@ -65,6 +93,8 @@ export const App: React.FC = () => {
       </button>
     );
   };
+
+  if (route.present) return <PresentationMode data={data} onExit={exitPresentation} />;
 
   return (
     <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', backgroundColor: '#050505', color: '#F5F5F5' }}>
@@ -125,6 +155,14 @@ export const App: React.FC = () => {
         {dockButton('auth', 'command', 'Authentication', 'Command Center', <Key size={15} />)}
         {dockButton('security', 'command', 'Security Events', 'Security Events', <Shield size={15} />)}
         {dockButton('architecture', 'landing', 'Architecture', 'System Architecture', <Layers size={15} />, 'architecture')}
+        <button
+          onClick={() => { window.location.hash = 'present'; }}
+          className="dock-item"
+          title="Presentation mode (full screen, large type)"
+          aria-label="Presentation mode"
+        >
+          <Monitor size={15} />
+        </button>
       </nav>
     </div>
   );
