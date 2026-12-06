@@ -6,10 +6,12 @@ import type {
   SensorReading,
   SecurityEvent,
   AuthHistoryRecord,
-  HealthStatus
+  HealthStatus,
+  LatestLogin,
+  BlockedSummary
 } from './types';
 
-const API_BASE = import.meta.env.VITE_API_URL || '';
+export const API_BASE: string = import.meta.env.VITE_API_URL || '';
 
 export const api = {
   async getHealth(): Promise<HealthStatus> {
@@ -48,10 +50,10 @@ export const api = {
     return data;
   },
 
-  async getSensorReadings(deviceId?: string): Promise<SensorReading[]> {
+  async getSensorReadings(deviceId?: string, limit = 50): Promise<SensorReading[]> {
     const url = deviceId
-      ? `${API_BASE}/api/sensor/readings?device_id=${encodeURIComponent(deviceId)}&limit=50`
-      : `${API_BASE}/api/sensor/readings?limit=50`;
+      ? `${API_BASE}/api/sensor/readings?device_id=${encodeURIComponent(deviceId)}&limit=${limit}`
+      : `${API_BASE}/api/sensor/readings?limit=${limit}`;
     const res = await fetch(url);
     if (!res.ok) throw new Error(`Failed to load readings: ${res.statusText}`);
     return res.json();
@@ -60,6 +62,19 @@ export const api = {
   async getSecurityEvents(): Promise<SecurityEvent[]> {
     const res = await fetch(`${API_BASE}/api/security/events?limit=50`);
     if (!res.ok) throw new Error(`Failed to load security events: ${res.statusText}`);
+    return res.json();
+  },
+
+  async getLatestLogin(deviceId: string): Promise<LatestLogin> {
+    const res = await fetch(`${API_BASE}/api/devices/${encodeURIComponent(deviceId)}/latest-login`);
+    if (!res.ok) throw new Error(`Failed to load latest login: ${res.statusText}`);
+    return res.json();
+  },
+
+  async getBlockedSummary(since?: number): Promise<BlockedSummary> {
+    const q = since !== undefined ? `?since=${since}` : '';
+    const res = await fetch(`${API_BASE}/api/security/blocked-summary${q}`);
+    if (!res.ok) throw new Error(`Failed to load blocked summary: ${res.statusText}`);
     return res.json();
   },
 

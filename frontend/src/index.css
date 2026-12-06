@@ -528,3 +528,43 @@ body {
     height: 38px;
   }
 }
+
+/* ------------------------------------------------------------------ presentation-ui */
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+}
+.device-select {
+  appearance: none;
+  -webkit-appearance: none;
+  background-color: #0A0A0A;
+  color: #F5F5F5;
+  border: 1px solid #262626;
+  border-radius: 9999px;
+  cursor: pointer;
+  outline: none;
+}
+.device-select:focus-visible { border-color: #555; }
+.calm-card {
+  border: 1px solid #1F1F1F;
+  background-color: #0A0A0A;
+  border-radius: 8px;
+}
+.is-stale { opacity: 0.45; transition: opacity 0.3s ease; }
+.label-eyebrow {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  color: #555;
+}
+.device-card {
+  text-align: left;
+  border: 1px solid #1A1A1A;
+  border-radius: 8px;
+  padding: 16px 18px;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+.device-card:hover { border-color: #2E2E2E; }

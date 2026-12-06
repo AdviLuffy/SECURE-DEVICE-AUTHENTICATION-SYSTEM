@@ -1,10 +1,8 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState } from 'react';
 import {
-  RefreshCw,
   AlertTriangle,
   RotateCcw,
   XCircle,
-  ArrowLeft,
   ArrowRight,
   Lock,
   Clock,
@@ -12,113 +10,36 @@ import {
   ShieldOff
 } from 'lucide-react';
 import { api } from '../api';
-import type {
-  Device,
-  VerificationResult,
-  SensorReading,
-  SecurityEvent,
-  AuthHistoryRecord,
-  HealthStatus
-} from '../types';
+import type { VerificationResult, SensorReading } from '../types';
 import { badgeClassFor, sourceLabelFor } from '../hardware';
 import { outcomeOf, shorten, compareFirmware } from '../demo';
 import type { ProtocolRun } from '../demo';
+import type { DashboardData } from '../useDashboardData';
+import { OfflineNotice } from './OfflineNotice';
+import { DeviceCards } from './DeviceCards';
+import { clock } from '../present';
 
 interface CommandCenterProps {
-  onBackToHome: () => void;
   /** Which dock view to show: the authentication workflow or the security audit trail. */
   view?: 'auth' | 'security';
+  /** Shared, polled dashboard state (useDashboardData). */
+  data: DashboardData;
 }
 
-interface Snapshot {
-  health: HealthStatus | null;
-  healthError: string | null;
-  devices: Device[];
-  events: SecurityEvent[];
-  history: AuthHistoryRecord[];
-  readings: SensorReading[];
-}
+export const CommandCenter: React.FC<CommandCenterProps> = ({ view = 'auth', data }) => {
+  const { events, history: authHistory, readings, online, lastUpdated, selectedDevice } = data;
 
-// Fetches everything the page shows. Pure: no React state is touched here.
-async function fetchSnapshot(): Promise<Snapshot> {
-  let healthError: string | null = null;
-  const [health, devices, events, history, readings] = await Promise.all([
-    api.getHealth().catch((e: Error) => { healthError = e.message; return null; }),
-    api.listDevices().catch(() => [] as Device[]),
-    api.getSecurityEvents().catch(() => [] as SecurityEvent[]),
-    api.getAuthHistory().catch(() => [] as AuthHistoryRecord[]),
-    api.getSensorReadings().catch(() => [] as SensorReading[])
-  ]);
-  return { health, healthError, devices, events, history, readings };
-}
-
-export const CommandCenter: React.FC<CommandCenterProps> = ({ onBackToHome, view = 'auth' }) => {
-  // State
-  const [devices, setDevices] = useState<Device[]>([]);
-  const [selectedDevice, setSelectedDevice] = useState<string>('SIM-DEV-ZED-001');
-  const [, setHealth] = useState<HealthStatus | null>(null);
-  const [events, setEvents] = useState<SecurityEvent[]>([]);
-  const [authHistory, setAuthHistory] = useState<AuthHistoryRecord[]>([]);
-  const [readings, setReadings] = useState<SensorReading[]>([]);
-  
-  // Active session state
   // Only the non-secret prefix of the simulated device's session; the token stays server-side.
   const [simSessionPrefix, setSimSessionPrefix] = useState<string>('');
   const [lastVerifyResult, setLastVerifyResult] = useState<VerificationResult | null>(null);
   // Real values from the last simulator run that exercised the auth protocol (live strip).
   const [lastRun, setLastRun] = useState<ProtocolRun | null>(null);
-  
-  // Loading & error states
+
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [actionMessage, setActionMessage] = useState<{ text: string; type: 'success' | 'error' | 'info' } | null>(null);
-  const [backendError, setBackendError] = useState<string | null>(null);
-
-  // Manual sensor input
   const [manualTemp, setManualTemp] = useState<number>(24.5);
-
-  // Active operational log tab
   const [activeLogTab, setActiveLogTab] = useState<'events' | 'history'>('events');
-
-  // Apply a fetched snapshot to state (setters only, so this callback is stable).
-  const applySnapshot = useCallback((snap: Snapshot) => {
-    setBackendError(snap.healthError);
-    if (snap.health) setHealth(snap.health);
-    setDevices(snap.devices);
-    setEvents(snap.events);
-    setAuthHistory(snap.history);
-    setReadings(snap.readings);
-    if (snap.devices.length > 0) {
-      setSelectedDevice(current => current || snap.devices[0].device_id);
-    }
-  }, []);
-
-  // Manual refresh (button and after actions): shows the loading state.
-  const refreshAllData = async () => {
-    setIsLoading(true);
-    try {
-      applySnapshot(await fetchSnapshot());
-    } catch (err: any) {
-      setBackendError(err.message || 'Failed to connect to backend.');
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  // Initial and periodic sync: state is only set asynchronously, after each fetch.
-  useEffect(() => {
-    let active = true;
-    const load = () => {
-      fetchSnapshot()
-        .then(snap => { if (active) applySnapshot(snap); })
-        .catch((err: Error) => { if (active) setBackendError(err.message); });
-    };
-    load();
-    const interval = setInterval(load, 10000);
-    return () => {
-      active = false;
-      clearInterval(interval);
-    };
-  }, [applySnapshot]);
+  const refreshAllData = async () => { data.refresh(); };
 
   // Simulator Scenario Trigger (all results come from the server-side simulator: Simulated)
   const handleRunScenario = async (scenarioName: string, label: string) => {
@@ -176,8 +97,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onBackToHome, view
     }
   };
 
-  const currentDevObj = devices.find(d => d.device_id === selectedDevice) || devices[0];
-  const latestReading = readings.length > 0 ? readings[0] : null;
+  const currentDevObj = selectedDevice;
   const fwSubmitted = lastRun?.evidence?.firmware_measurement ?? null;
   const fwExpected = currentDevObj?.expected_firmware_hash ?? null;
   const fwMatch = compareFirmware(fwSubmitted, fwExpected);
@@ -192,46 +112,16 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onBackToHome, view
       {/* ================================================================= */}
       <div style={{ marginBottom: '40px' }}>
         
-        {/* Navigation back and sync controls */}
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
-          <button
-            onClick={onBackToHome}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
-              background: 'none',
-              border: 'none',
-              color: '#777',
-              fontSize: '11px',
-              textTransform: 'uppercase',
-              letterSpacing: '0.14em',
-              cursor: 'pointer',
-              padding: 0,
-              transition: 'color 0.15s ease'
-            }}
-            onMouseEnter={e => e.currentTarget.style.color = '#F5F5F5'}
-            onMouseLeave={e => e.currentTarget.style.color = '#777'}
-          >
-            <ArrowLeft size={13} />
-            <span>Return to Overview</span>
-          </button>
-
-          <button
-            onClick={refreshAllData}
-            disabled={isLoading}
-            className="btn-action"
-            title="Synchronize backend state"
-          >
-            <RefreshCw size={12} className={isLoading ? 'pulse-indicator' : ''} />
-            <span>Sync Gateway</span>
-          </button>
-        </div>
-
         {/* Section Eyebrow */}
-        <div style={{ marginBottom: '12px' }}>
-          <span className="section-num">{view === 'security' ? 'SECURITY OPERATIONS / 02' : 'SECURITY OPERATIONS / 01'}</span>
-          <div className="accent-line-left" />
+        <div style={{ marginBottom: '12px', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+          <div>
+            <span className="section-num">{view === 'security' ? 'SECURITY OPERATIONS / 02' : 'SECURITY OPERATIONS / 01'}</span>
+            <div className="accent-line-left" />
+          </div>
+          <span data-updated style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '11px', color: '#666' }}>
+            <span className={`status-dot ${online === false ? 'status-dot-amber' : online ? 'status-dot-green' : 'status-dot-grey'}`} />
+            {lastUpdated ? `updated ${clock(lastUpdated)}` : 'connecting…'}
+          </span>
         </div>
 
         {/* Editorial Heading */}
@@ -256,14 +146,8 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onBackToHome, view
         </p>
       </div>
 
-      {/* Backend Alert (if disconnected) */}
-      {backendError && (
-        <div style={{ marginBottom: '28px', padding: '14px 18px', borderRadius: '6px', backgroundColor: 'rgba(239, 68, 68, 0.06)', border: '1px solid rgba(239, 68, 68, 0.25)', color: '#FCA5A5', display: 'flex', alignItems: 'center', gap: '12px', fontSize: '13px' }}>
-          <AlertTriangle size={17} style={{ flexShrink: 0 }} />
-          <div>
-            <strong>Gateway Connection Error:</strong> {backendError}. Ensure the Python verifier is active on <code>127.0.0.1:8000</code>.
-          </div>
-        </div>
+      {online === false && (
+        <div style={{ marginBottom: '28px' }}><OfflineNotice lastUpdated={lastUpdated} /></div>
       )}
 
       {/* Operational Message Banner */}
@@ -285,68 +169,8 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onBackToHome, view
         </div>
       )}
 
-      {/* ================================================================= */}
-      {/* COMPACT HORIZONTAL INFORMATION RIBBON (No boxy 4-card grid)       */}
-      {/* ================================================================= */}
-      <div className="overview-ribbon">
-        
-        {/* Col 1: Device Identifier */}
-        <div className="overview-ribbon-col">
-          <div style={{ fontSize: '10px', textTransform: 'uppercase', letterSpacing: '0.14em', color: '#555', marginBottom: '6px' }}>
-            DEVICE IDENTIFIER
-          </div>
-          <div className="font-mono" style={{ fontSize: '16px', color: '#F5F5F5', fontWeight: 600 }}>
-            {currentDevObj ? currentDevObj.device_id : '—'}
-          </div>
-          <div style={{ fontSize: '11px', color: '#777', marginTop: '4px' }}>
-            {currentDevObj ? currentDevObj.name : 'No device registered'}
-          </div>
-        </div>
-
-        {/* Col 2: System Status */}
-        <div className="overview-ribbon-col">
-          <div style={{ fontSize: '10px', textTransform: 'uppercase', letterSpacing: '0.14em', color: '#555', marginBottom: '6px' }}>
-            DEVICE ATTRIBUTION
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <span className="status-dot status-dot-grey" />
-            <span style={{ fontSize: '14px', color: '#DDD', fontWeight: 500 }}>{currentDevObj ? currentDevObj.hardware_label : '—'}</span>
-          </div>
-          <div style={{ fontSize: '11px', color: '#777', marginTop: '4px' }}>
-            {currentDevObj ? currentDevObj.hardware_description : ''}
-          </div>
-        </div>
-
-        {/* Col 3: Latest Authentication */}
-        <div className="overview-ribbon-col">
-          <div style={{ fontSize: '10px', textTransform: 'uppercase', letterSpacing: '0.14em', color: '#555', marginBottom: '6px' }}>
-            AUTHENTICATION STATUS
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <span className={`status-dot ${lastVerifyResult?.authenticated || currentDevObj?.last_authenticated_at ? 'status-dot-green' : 'status-dot-amber'}`} />
-            <span style={{ fontSize: '14px', color: lastVerifyResult?.authenticated || currentDevObj?.last_authenticated_at ? '#10B981' : '#F59E0B', fontWeight: 500 }}>
-              {lastVerifyResult ? (lastVerifyResult.authenticated ? 'Verified' : 'Rejected') : (currentDevObj?.last_authenticated_at ? 'Verified' : 'Pending Check')}
-            </span>
-          </div>
-          <div style={{ fontSize: '11px', color: '#777', marginTop: '4px' }}>
-            {simSessionPrefix ? 'Active Session Granted' : (currentDevObj?.last_authenticated_at ? `Verified at ${new Date(currentDevObj.last_authenticated_at).toLocaleTimeString()}` : 'Awaiting attestation')}
-          </div>
-        </div>
-
-        {/* Col 4: Recent Sensor Reading */}
-        <div className="overview-ribbon-col">
-          <div style={{ fontSize: '10px', textTransform: 'uppercase', letterSpacing: '0.14em', color: '#555', marginBottom: '6px' }}>
-            LATEST TELEMETRY
-          </div>
-          <div style={{ fontSize: '18px', fontWeight: 600, color: latestReading ? '#F5F5F5' : '#666' }}>
-            {latestReading ? `${latestReading.temperature_celsius.toFixed(1)} °C` : '—'}
-          </div>
-          <div style={{ fontSize: '11px', color: '#777', marginTop: '4px' }}>
-            {latestReading ? `Admitted at ${new Date(latestReading.timestamp * 1000).toLocaleTimeString()}` : 'No readings admitted yet'}
-          </div>
-        </div>
-
-      </div>
+      <div className={online === false ? 'is-stale' : ''}>
+      <DeviceCards data={data} />
 
       {/* ================================================================= */}
       {/* MAIN OPERATIONAL SPLIT LAYOUT                                     */}
@@ -888,6 +712,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({ onBackToHome, view
 
       </div>
       )}
+      </div>
 
     </div>
   );

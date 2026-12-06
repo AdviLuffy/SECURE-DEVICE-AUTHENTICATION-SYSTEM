@@ -101,3 +101,46 @@ export interface HealthStatus {
   hardware_status: string;
   devices_by_hardware_type: Record<string, number>;
 }
+
+/** GET /api/devices/{id}/latest-login (read-only). */
+export interface LatestLogin {
+  device_id: string;
+  hardware_type: string;
+  is_simulated: boolean;
+  expected_measurement: string;
+  expected_measurement_alg: string;
+  challenge: {
+    nonce_prefix: string;
+    issued_at: number;
+    expires_at: number;
+    used: boolean;
+    consumed_at: number | null;
+  } | null;
+  attempt: {
+    timestamp: number;
+    outcome: string;
+    reason_code: string | null;
+    /** True when the evidence signature was verified; only then is a measurement trusted. */
+    signature_verified: boolean;
+  } | null;
+  session: {
+    session_id: string | null;
+    /** Non-secret display prefix. */
+    token_prefix: string;
+    created_at: number;
+    expires_at: number;
+    revoked: boolean;
+    active: boolean;
+    last_seq: number;
+  } | null;
+  /** Latest firmware measurement from an attempt whose signature was verified. */
+  trusted_measurement: { value: string; timestamp: number; matches_expected: boolean } | null;
+}
+
+/** GET /api/security/blocked-summary (read-only). */
+export interface BlockedSummary {
+  since: number | null;
+  total: number;
+  all_time_total: number;
+  counts: { event_type: string; reason_code: string | null; count: number }[];
+}
