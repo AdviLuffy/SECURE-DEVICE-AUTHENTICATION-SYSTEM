@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import type { Device, HealthStatus, SecurityEvent } from '../types';
 import { badgeClassFor } from '../hardware';
+import { defaultDevice } from '../present';
 
 interface LandingPageProps {
   onEnterCommandCenter: () => void;
@@ -22,7 +23,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   devices,
   events
 }) => {
-  const currentDev = devices[0];
+  const currentDev = defaultDevice(devices); // the real board first
 
   return (
     <div style={{ position: 'relative', overflowX: 'hidden' }}>
@@ -134,8 +135,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           <div className="disclaimer-box" style={{ textAlign: 'left', backgroundColor: 'rgba(10, 10, 10, 0.7)' }}>
             <Cpu size={16} style={{ color: '#737373', flexShrink: 0, marginTop: '2px' }} />
             <div>
-              <span style={{ color: '#E5E5E5', fontWeight: 500 }}>Prototype status:</span>{' '}
-              Hardware path (in progress): BME280 temperature sensor and a Caliptra-derived SHA-512/384 hash accelerator in the FPGA fabric. Keys are currently held in software. Data from the simulated device is labelled Simulated.
+              <span style={{ color: '#E5E5E5', fontWeight: 500 }}>Verified on a real ZedBoard (Phase 2C):</span>{' '}
+              the board signs BME280 temperature readings and reports a firmware measurement computed by a Caliptra-derived SHA-384 accelerator in the FPGA. Keys are held in software (demo key). Simulated data is labelled Simulated.
             </div>
           </div>
         </div>
@@ -325,12 +326,12 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 color: '#F5F5F5'
               }}
             >
-              A software verifier.<br />A hardware path in progress.
+              A software verifier.<br />Verified on a real ZedBoard.
             </h2>
           </div>
 
           <p style={{ fontSize: '15px', color: '#8E8E8E', lineHeight: 1.6 }}>
-            The verifier runs in software. Today the simulated device signs with a demo Ed25519 key held by the server-side simulator. On the ZedBoard prototype (in progress) the Ed25519 key is also held in software, and the firmware measurement is planned to come from a Caliptra-derived SHA-512/384 accelerator in the FPGA fabric.
+            The verifier runs in software. On the ZedBoard prototype, verified on the real board in Phase 2C, the firmware signs each login and each reading with an Ed25519 key held in software (a demo key), and reports a firmware measurement computed by a Caliptra-derived SHA-384 accelerator in the FPGA. This is not a full Caliptra RoT and not a hardware-measured boot. The simulated device signs with a demo key held by the server-side simulator.
           </p>
         </div>
 
@@ -388,23 +389,23 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         {/* ZedBoard Hardware Details */}
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '20px' }}>
           <div className="minimal-card">
-            <h4 style={{ fontSize: '14px', color: '#F5F5F5', marginBottom: '8px' }}>Hash accelerator (In progress)</h4>
+            <h4 style={{ fontSize: '14px', color: '#F5F5F5', marginBottom: '8px' }}>Hash accelerator (verified on the board)</h4>
             <p style={{ fontSize: '12px', color: '#888', lineHeight: 1.5 }}>
-              Caliptra-derived SHA-512/384 hash accelerator in the ZedBoard's FPGA fabric. Not yet connected to this server.
+              Caliptra-derived SHA-384 accelerator in the ZedBoard's FPGA. The board firmware reports its measurement in every signed login, and the server compares it with the approved value (Phase 2C).
             </p>
           </div>
 
           <div className="minimal-card">
-            <h4 style={{ fontSize: '14px', color: '#F5F5F5', marginBottom: '8px' }}>Temperature sensor (In progress)</h4>
+            <h4 style={{ fontSize: '14px', color: '#F5F5F5', marginBottom: '8px' }}>Temperature sensor (verified on the board)</h4>
             <p style={{ fontSize: '12px', color: '#888', lineHeight: 1.5 }}>
-              BME280 read by FPGA logic; Cortex-A9 firmware will send readings over UART to a gateway that forwards them to this server. Current readings are Simulated.
+              BME280 on the ZedBoard. The Cortex-A9 firmware signs each reading and sends it over UART to a gateway that forwards it to this server; the gateway never signs anything (Phase 2C).
             </p>
           </div>
 
           <div className="minimal-card">
             <h4 style={{ fontSize: '14px', color: '#F5F5F5', marginBottom: '8px' }}>Labelling</h4>
             <p style={{ fontSize: '12px', color: '#888', lineHeight: 1.5 }}>
-              Keys are currently held in software. Every device is shown as Simulated or ZedBoard Prototype, and simulated readings are always marked Simulated.
+              Keys are held in software. Every device is shown as Simulated or ZedBoard Prototype, and simulated readings are always marked Simulated.
             </p>
           </div>
         </div>
@@ -650,7 +651,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             SECURE DEVICE AUTHENTICATION SYSTEM
           </div>
           <div>
-            Prototype • Ed25519 challenge-response • ZedBoard hardware path in progress
+            Prototype • Ed25519 challenge-response • verified on a real ZedBoard (Phase 2C)
           </div>
         </div>
       </section>

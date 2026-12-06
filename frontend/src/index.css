@@ -455,13 +455,6 @@ body {
   border-color: #2E2E2E;
 }
 
-.minimal-box {
-  background-color: #070707;
-  border: 1px solid #1C1C1C;
-  border-radius: 6px;
-  padding: 14px 16px;
-}
-
 /* Tables */
 .minimal-table {
   width: 100%;
