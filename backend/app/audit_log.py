@@ -174,16 +174,18 @@ class AuditLogger:
             ).fetchone()
             return dict(row) if row else None
 
-    def get_latest_attempt_with_reasons(self, device_id: str, reason_codes) -> Optional[Dict[str, Any]]:
-        """Latest attempt that succeeded or was rejected with one of `reason_codes`."""
+    def get_latest_attempt_with_reasons(self, device_id: str, reason_codes,
+                                        since: Optional[float] = None) -> Optional[Dict[str, Any]]:
+        """Latest attempt that succeeded or was rejected with one of `reason_codes`
+        (only attempts at or after `since`, when given)."""
         codes = list(reason_codes)
         placeholders = ",".join("?" for _ in codes) or "NULL"
         with self._get_connection() as conn:
             row = conn.execute(
                 "SELECT * FROM auth_history WHERE device_id = ? AND "
                 f"(outcome = 'SUCCESS' OR reason_code IN ({placeholders})) "
-                "ORDER BY timestamp DESC LIMIT 1",
-                (device_id, *codes)
+                "AND timestamp >= ? ORDER BY timestamp DESC LIMIT 1",
+                (device_id, *codes, since if since is not None else 0)
             ).fetchone()
             return dict(row) if row else None
 

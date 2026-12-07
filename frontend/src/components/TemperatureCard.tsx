@@ -1,7 +1,7 @@
 import React from 'react';
 import type { Device, SensorReading } from '../types';
 import { badgeClassFor, sourceLabelFor } from '../hardware';
-import { celsiusOf, clock, recentDelta, windowPoints } from '../present';
+import { ago, celsiusOf, clock, recentDelta, windowPoints } from '../present';
 import { LiveChart } from './LiveChart';
 
 interface Props {
@@ -40,7 +40,7 @@ export const TemperatureCard: React.FC<Props> = ({ device, readings, nowS, large
               </div>
               <div style={{ fontSize: large ? '15px' : '12px', color: '#777', marginTop: '10px' }}>
                 Signed reading accepted · seq {latest.seq ?? '—'} · {clock(latest.timestamp)}
-                {ageS !== null && ageS > 30 && <span style={{ color: '#666' }}> ({Math.round(ageS)} s ago)</span>}
+                {ageS !== null && ageS > 30 && <span style={{ color: '#666' }}> ({ago(ageS)})</span>}
               </div>
             </>
           ) : (

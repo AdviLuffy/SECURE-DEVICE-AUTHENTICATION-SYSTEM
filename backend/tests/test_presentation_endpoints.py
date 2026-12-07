@@ -203,3 +203,49 @@ def test_presentation_endpoints_require_credentials_when_strict(monkeypatch, pat
     assert client.get(path).status_code == 401
     assert client.get(path, headers={"X-Admin-API-Key": "wrong-" + secrets.token_hex(16)}).status_code == 401
     assert client.get(path, headers=ADMIN).status_code == 200
+
+
+# ------------------------------------------------------------------ re-registration
+
+NEW_FW = "c3" * 48
+
+
+def _reregister(device_id, key, expected):
+    r = client.post("/api/devices/register", headers=ADMIN, json={
+        "device_id": device_id, "name": f"test {device_id}", "public_key_hex": public_key_to_hex(key.public_key()),
+        "expected_firmware_hash": expected, "hardware_type": "ZEDBOARD_PROTOTYPE"})
+    assert r.status_code == 200, r.text
+
+
+def test_latest_login_reports_registration_time():
+    before = time.time()
+    _register("PRES-REG-0")
+    data = _latest("PRES-REG-0")
+    assert before - 1 <= data["registered_at"] <= time.time() + 1
+
+
+def test_measurement_from_before_a_reregistration_is_not_compared():
+    key = _register("PRES-REG-1")
+    _login("PRES-REG-1", key)                       # accepted under the old policy (GOOD_FW)
+    assert _latest("PRES-REG-1")["trusted_measurement"]["matches_expected"] is True
+
+    _reregister("PRES-REG-1", key, NEW_FW)          # new approved firmware (like DEMO.bat [N])
+    data = _latest("PRES-REG-1")
+    assert data["expected_measurement"] == NEW_FW
+    assert data["registered_at"] > data["attempt"]["timestamp"]
+    assert data["trusted_measurement"] is None      # old GOOD_FW login: not judged against NEW_FW
+
+    result, _ = _login("PRES-REG-1", key, measurement=NEW_FW)
+    assert result["authenticated"] is True
+    tm = _latest("PRES-REG-1")["trusted_measurement"]
+    assert tm["value"] == NEW_FW and tm["matches_expected"] is True
+
+
+def test_mismatch_after_reregistration_is_still_reported():
+    key = _register("PRES-REG-2")
+    _login("PRES-REG-2", key)
+    _reregister("PRES-REG-2", key, NEW_FW)
+    result, _ = _login("PRES-REG-2", key, measurement=BAD_FW)
+    assert result["reason_code"] == "ERR_FIRMWARE_MISMATCH"
+    tm = _latest("PRES-REG-2")["trusted_measurement"]
+    assert tm["value"] == BAD_FW and tm["matches_expected"] is False

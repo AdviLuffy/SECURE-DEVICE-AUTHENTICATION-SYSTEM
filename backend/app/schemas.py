@@ -225,10 +225,13 @@ class LatestLoginResponse(BaseModel):
     is_simulated: bool
     expected_measurement: str
     expected_measurement_alg: str
+    # Unix time of the device's current registration (set again on every re-registration).
+    registered_at: Optional[float] = None
     challenge: Optional[LatestChallenge] = None
     attempt: Optional[LatestAttempt] = None
     session: Optional[LatestSession] = None
-    # Latest firmware measurement from an attempt whose signature was verified.
+    # Latest firmware measurement from an attempt whose signature was verified and that
+    # happened at or after registered_at (older ones were judged against another policy).
     trusted_measurement: Optional[TrustedMeasurement] = None
 
 

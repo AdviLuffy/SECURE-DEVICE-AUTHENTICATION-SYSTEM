@@ -83,8 +83,13 @@ export function defaultDevice(devices: Device[]): Device | undefined {
 export type StatusTone = 'ok' | 'bad' | 'warn' | 'idle';
 
 export function deviceStatus(login: LatestLogin | null, nowS: number): { text: string; tone: StatusTone; detail: string } {
-  const a = login?.attempt ?? null;
-  const s = login?.session ?? null;
+  // Logins and ended sessions from before the current registration (e.g. before the board
+  // was re-registered with new firmware) say nothing about the device as registered now.
+  const since = login?.registered_at ?? null;
+  const current = (t: number) => since === null || t >= since;
+  const a = login?.attempt && current(login.attempt.timestamp) ? login.attempt : null;
+  const rawS = login?.session ?? null;
+  const s = rawS && (rawS.active || current(rawS.created_at)) ? rawS : null;
   const laterRejection = a && a.outcome !== 'SUCCESS' && (!s || a.timestamp > s.created_at) ? a : null;
   // An active session wins: a rejected attempt by someone else (e.g. an impostor) does not
   // end the real device's session, so say both.
@@ -105,6 +110,18 @@ export function deviceStatus(login: LatestLogin | null, nowS: number): { text: s
   if (s) return { text: 'Session expired', tone: 'warn', detail: 'waiting for a new login' };
   return { text: 'Not logged in', tone: 'idle', detail: 'waiting for the device' };
 }
+
+export type FirmwareVerdict = 'MATCH' | 'MISMATCH' | 'AWAITING';
+
+/** Firmware check of the selected device. The backend only returns a measurement reported
+ *  under the current registration, so stale data never shows as MISMATCH. */
+export function firmwareVerdict(login: LatestLogin | null): FirmwareVerdict {
+  const t = login?.trusted_measurement ?? null;
+  if (!t) return 'AWAITING';
+  return t.matches_expected ? 'MATCH' : 'MISMATCH';
+}
+
+export const AWAITING_FIRMWARE_TEXT = 'Awaiting first login with approved firmware';
 
 export const toneColor = (tone: StatusTone): string =>
   tone === 'ok' ? '#10B981' : tone === 'bad' ? '#EF4444' : tone === 'warn' ? '#F59E0B' : '#666';
@@ -137,6 +154,16 @@ export const shortHex = (v: string | null | undefined, head = 8, tail = 4): stri
   !v ? '—' : v.length <= head + tail + 1 ? v : `${v.slice(0, head)}…${v.slice(-tail)}`;
 
 export const clock = (unixS: number): string => new Date(unixS * 1000).toLocaleTimeString();
+
+/** "12 s ago", "5 min ago", "29 h ago", "3 days ago". */
+export function ago(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds));
+  if (s < 60) return `${s} s ago`;
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 48 * 3600) return `${Math.floor(s / 3600)} h ago`;
+  const d = Math.floor(s / 86400);
+  return `${d} day${d === 1 ? '' : 's'} ago`;
+}
 
 export function countdown(seconds: number): string {
   const s = Math.max(0, Math.round(seconds));

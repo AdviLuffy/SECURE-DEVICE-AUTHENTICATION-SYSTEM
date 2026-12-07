@@ -1,6 +1,6 @@
 import React from 'react';
 import type { LatestLogin } from '../types';
-import { clock, shortHex } from '../present';
+import { AWAITING_FIRMWARE_TEXT, clock, firmwareVerdict, shortHex } from '../present';
 
 interface Props {
   login: LatestLogin | null;
@@ -11,7 +11,7 @@ interface Props {
 export const FirmwarePanel: React.FC<Props> = ({ login, large = false }) => {
   const trusted = login?.trusted_measurement ?? null;
   const attempt = login?.attempt ?? null;
-  const verdict = trusted ? (trusted.matches_expected ? 'MATCH' : 'MISMATCH') : 'NONE';
+  const verdict = firmwareVerdict(login);
   const unsignedLatest = attempt && !attempt.signature_verified && attempt.outcome !== 'SUCCESS';
   const valueSize = large ? '20px' : '13px';
 
@@ -30,8 +30,8 @@ export const FirmwarePanel: React.FC<Props> = ({ login, large = false }) => {
         </span>
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginTop: '14px', flexWrap: 'wrap' }}>
-        {verdict === 'NONE' ? (
-          <span className="badge badge-inactive">No verified login yet</span>
+        {verdict === 'AWAITING' ? (
+          <span className="badge badge-inactive" style={large ? { fontSize: '14px', padding: '6px 14px' } : undefined}>{AWAITING_FIRMWARE_TEXT}</span>
         ) : (
           <span className={`badge ${verdict === 'MATCH' ? 'badge-verified' : 'badge-rejected'}`} style={large ? { fontSize: '14px', padding: '6px 14px' } : undefined}>
             {verdict}

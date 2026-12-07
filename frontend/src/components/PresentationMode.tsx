@@ -2,7 +2,7 @@ import React, { useEffect } from 'react';
 import { Maximize, X } from 'lucide-react';
 import type { DashboardData } from '../useDashboardData';
 import type { SecurityEvent } from '../types';
-import { attackName, clock, deviceStatus, toneColor } from '../present';
+import { AWAITING_FIRMWARE_TEXT, attackName, clock, deviceStatus, firmwareVerdict, toneColor } from '../present';
 import { useNow } from '../useNow';
 import { BlockedBanner } from './BlockedBanner';
 import { DeviceSwitcher } from './DeviceSwitcher';
@@ -59,7 +59,7 @@ export const PresentationMode: React.FC<Props> = ({ data, onExit }) => {
 
   const login = latestLogin && latestLogin.device_id === selectedDevice?.device_id ? latestLogin : null;
   const status = login ? deviceStatus(login, nowS) : null;
-  const fw = login?.trusted_measurement;
+  const fw = login ? firmwareVerdict(login) : null;
   const ticker = events
     .map(e => ({ e, line: eventLine(e) }))
     .filter((x): x is { e: SecurityEvent; line: { text: string; color: string } } => x.line !== null)
@@ -78,7 +78,8 @@ export const PresentationMode: React.FC<Props> = ({ data, onExit }) => {
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
           <div className={online === false ? 'is-stale' : ''} style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
           {status && <Pill color={toneColor(status.tone)} label="Status" value={status.text} />}
-          {fw && <Pill color={fw.matches_expected ? '#10B981' : '#EF4444'} label="Firmware" value={fw.matches_expected ? 'MATCH' : 'MISMATCH'} />}
+          {fw && <Pill color={fw === 'MATCH' ? '#10B981' : fw === 'MISMATCH' ? '#EF4444' : '#777'} label="Firmware"
+            value={fw === 'AWAITING' ? AWAITING_FIRMWARE_TEXT : fw} />}
           </div>
           <button onClick={toggleFullscreen} className="dock-item" title="Full screen (F)" aria-label="Full screen"><Maximize size={16} /></button>
           <button onClick={onExit} className="dock-item" title="Leave presentation mode (Esc)" aria-label="Leave presentation mode"><X size={16} /></button>

@@ -1,6 +1,7 @@
 """Main FastAPI application for Secure Device Authentication System."""
 
 import time
+import datetime
 import secrets
 import ipaddress
 import threading
@@ -515,6 +516,19 @@ def _require_read_access(x_admin_api_key, x_device_session_token, authorization)
         )
 
 
+def _iso_to_unix(value: Optional[str]) -> Optional[float]:
+    """Registry timestamps are ISO-8601 (UTC); None if missing or unparseable."""
+    if not value:
+        return None
+    try:
+        dt = datetime.datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.timezone.utc)
+    return dt.timestamp()
+
+
 @app.get("/api/devices/{device_id}/latest-login", response_model=LatestLoginResponse)
 def get_latest_login(
     device_id: str,
@@ -531,6 +545,7 @@ def get_latest_login(
 
     now = time.time()
     expected = device["expected_firmware_hash"]
+    registered_at = _iso_to_unix(device.get("created_at"))
 
     challenge = None
     ch = replay_manager.get_latest_challenge(device_id)
@@ -555,7 +570,10 @@ def get_latest_login(
                    "active": (not revoked) and se["expires_at"] > now, "last_seq": int(se.get("last_seq") or 0)}
 
     trusted = None
-    tm = audit_logger.get_latest_attempt_with_reasons(device_id, REJECTIONS_AFTER_SIGNATURE_CHECK)
+    # Only logins under the current registration count: a measurement reported before a
+    # re-registration was checked against the previous approved value.
+    tm = audit_logger.get_latest_attempt_with_reasons(device_id, REJECTIONS_AFTER_SIGNATURE_CHECK,
+                                                      since=registered_at)
     if tm and tm.get("firmware_measurement"):
         value = tm["firmware_measurement"]
         trusted = {"value": value, "timestamp": tm["timestamp"],
@@ -568,6 +586,7 @@ def get_latest_login(
         is_simulated=hardware.is_simulated(hw_type),
         expected_measurement=expected,
         expected_measurement_alg=measurement_alg_of(expected),
+        registered_at=registered_at,
         challenge=challenge,
         attempt=attempt,
         session=session,

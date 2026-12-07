@@ -109,6 +109,8 @@ export interface LatestLogin {
   is_simulated: boolean;
   expected_measurement: string;
   expected_measurement_alg: string;
+  /** Unix time of the device's current registration (set again on re-registration). */
+  registered_at: number | null;
   challenge: {
     nonce_prefix: string;
     issued_at: number;
@@ -133,7 +135,7 @@ export interface LatestLogin {
     active: boolean;
     last_seq: number;
   } | null;
-  /** Latest firmware measurement from an attempt whose signature was verified. */
+  /** Latest firmware measurement from a signature-verified attempt made under the current registration. */
   trusted_measurement: { value: string; timestamp: number; matches_expected: boolean } | null;
 }
 
