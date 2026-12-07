@@ -6,8 +6,10 @@ Cortex-A9 (Ed25519, e.g. Monocypher) can reproduce every signed message **byte f
 byte** with `snprintf`.
 
 Status: the server and the server-side simulator implement AUTH_V2 (sections 1–5)
-and SENSOR_V2 (section 6). The ZedBoard firmware is **in progress**; keys are
-currently held in software.
+and SENSOR_V2 (section 6). Verified on a real ZedBoard (Phase 2C): the board firmware
+implements AUTH_V2, SENSOR_V2 and the UART_V1 link (section 7), with the firmware
+measurement computed by a Caliptra-derived SHA-384 accelerator in the FPGA fabric. Keys
+are currently held in software (a compiled-in demo key).
 
 ## 1. Flow
 

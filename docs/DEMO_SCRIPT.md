@@ -22,11 +22,14 @@ Events view as the summary.
 > **Current firmware sets** (`D:\DEMO_KIT\HASHES.txt`, section 0.0):
 >
 > - **NEW** (default): readings every **2 s** plus UART RX resync. Honest measurement
->   `2eae6060…3e20`.
+>   `2eae6060…3e20`, malicious `4fcbbf82…` (only this prefix is recorded, in
+>   `D:\DEMO_KIT\OPERATOR_GUIDE.md`; the full value was not found in the build logs).
 > - **FALLBACK**: the board-proven **10 s** build from the verified run above. Honest
->   measurement `33ea1f43…a895`.
+>   measurement `33ea1f43…a895`, malicious `33e23c52…42c30`.
 >
-> Whichever set is active, the registered value must be that set's honest measurement. Board steps are marked **[board: verified 2026-12-06]**. Sample log lines
+> Whichever set is active, the registered value must be that set's honest measurement.
+>
+> Board steps are marked **[board: verified 2026-12-06]**. Sample log lines
 > below come from the rehearsals; nonces, ids, times and temperatures will differ.
 
 **Sources:**
@@ -100,10 +103,10 @@ that file is the reference, and `[0]` checks it):
 | both | `fw\m7a_selftest_p2c.elf` | `ca02c1538d7d954479eed69e6c366c88d4ed87f91e9d9b370f945b9a0e3c3759` |
 | both | `fw\m7d_bench_p2c.elf` | `a5ed5378884bd7e38d52aaf73ace7dfd993225bf6d82a3dd0735e8336cc77162` |
 | NEW (2 s, measurement `2eae6060…3e20`) | `fw\m7b_auth_p2c.elf` | `460dce034505fc851634dea613138a46c91816be1d4197eb6e058f12d328cd4c` |
-| NEW | `fw\m7e_malicious_p2c.elf` | `7426232962186e7cd82464ab99c3b45ed741aa1d3d3417e9a0be42ead7597ceb` |
+| NEW (malicious, measurement `4fcbbf82…`) | `fw\m7e_malicious_p2c.elf` | `7426232962186e7cd82464ab99c3b45ed741aa1d3d3417e9a0be42ead7597ceb` |
 | NEW | `config\zedboard_device.json` | `40c48e673eb9011e957741d00054e0c7d066fbf7a86d56f6a5a6a5ba0e5a47cf` |
 | FALLBACK (10 s, measurement `33ea1f43…a895`) | `fw\fallback\m7b_auth_p2c.elf` | `c3b85db00fe074815edac2e08702ba8cb6417f5ecba2097e446b77e4fda7c48c` |
-| FALLBACK | `fw\fallback\m7e_malicious_p2c.elf` | `31891a4349014042a1007ba3aaa74cd0d2f99197a8199ccd063db145b346640f` |
+| FALLBACK (malicious, measurement `33e23c52…42c30`) | `fw\fallback\m7e_malicious_p2c.elf` | `31891a4349014042a1007ba3aaa74cd0d2f99197a8199ccd063db145b346640f` |
 | FALLBACK | `config\fallback\zedboard_device.json` | `2a6091b1e4253158c867b607bacfed4a423441a2a20776b2ce6aa6085a5901fd` |
 
 Source (from `HASHES.txt`): Phase 2C bitstream and XSA. The FALLBACK ELFs were built by
@@ -358,7 +361,7 @@ D:\2025.2\Vitis\bin\xsdb.bat D:\vitis_ws\scripts\run_m7e_on_board.tcl
 
 **Expected in W3** (the login is retried about every 5–8 s; on 2026-12-06, 17 of 17
 attempts were rejected; these lines are from the FALLBACK build, the NEW malicious build
-reports its own measurement):
+reports `4fcbbf82…` instead):
 
 ```
 DEBUG # MALICIOUS BUILD (M7e demo): adds +1000 centi-degC to every reading before signing
@@ -375,7 +378,7 @@ DEBUG # login failed: ERROR for EVIDENCE code ERR_FIRMWARE_MISMATCH
 **Dashboard:**
 
 - banner "BLOCKED Malicious firmware"; firmware integrity shows **MISMATCH** with the
-  reported measurement (`33e23c52…42c30` for the FALLBACK build);
+  reported measurement (`4fcbbf82…` NEW, `33e23c52…42c30` FALLBACK);
 - the device card turns red: **"Firmware mismatch — device blocked"**. The signature was
   valid, so the server revoked every active session of `ZED-PROTO-001` at once
   (PROTOCOL.md section 1). The earlier honest session can no longer send readings;
