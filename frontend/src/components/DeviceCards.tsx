@@ -44,7 +44,7 @@ export const DeviceCards: React.FC<{ data: DashboardData }> = ({ data }) => {
               <span className={badgeClassFor(d.is_simulated)}>{d.hardware_label}</span>
             </div>
             <div style={{ fontSize: '11px', color: '#666', marginTop: '4px' }}>{d.name}</div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '12px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '4px 8px', marginTop: '12px', flexWrap: 'wrap' }}>
               {status ? (
                 <>
                   <span className="status-dot" style={{ backgroundColor: toneColor(status.tone) }} />

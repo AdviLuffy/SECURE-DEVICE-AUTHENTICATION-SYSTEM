@@ -26,6 +26,7 @@ function toggleFullscreen(): void {
 function eventLine(e: SecurityEvent): { text: string; color: string } | null {
   const blocked = attackName(e.event_type, e.reason_code);
   if (blocked) return { text: `BLOCKED ${blocked.title}`, color: '#FCA5A5' };
+  if (e.event_type === 'SESSIONS_REVOKED_FIRMWARE_MISMATCH') return { text: 'Sessions revoked: firmware mismatch', color: '#FCA5A5' };
   if (e.event_type === 'VERIFY_SUCCESS') return { text: 'Login accepted', color: '#6EE7B7' };
   if (e.event_type === 'SENSOR_RECORDED') return { text: 'Signed reading accepted', color: '#A3A3A3' };
   return null;

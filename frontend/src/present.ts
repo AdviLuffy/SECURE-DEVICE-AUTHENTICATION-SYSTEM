@@ -93,6 +93,11 @@ export function deviceStatus(login: LatestLogin | null, nowS: number): { text: s
       ? { text: 'Authenticated', tone: 'ok', detail: `latest login attempt rejected (${laterRejection.reason_code ?? 'no reason code'})` }
       : { text: 'Authenticated', tone: 'ok', detail: `session expires in ${countdown(s.expires_at - nowS)}` };
   }
+  // A signed firmware mismatch makes the server revoke every session of the device
+  // (docs/PROTOCOL.md section 1), so it stays blocked until it logs in with approved firmware.
+  if (laterRejection?.reason_code === 'ERR_FIRMWARE_MISMATCH') {
+    return { text: 'Firmware mismatch — device blocked', tone: 'bad', detail: 'sessions revoked; waiting for approved firmware' };
+  }
   if (laterRejection) {
     return { text: 'Login rejected', tone: 'bad', detail: laterRejection.reason_code ?? 'no reason code' };
   }
