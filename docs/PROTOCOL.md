@@ -35,6 +35,18 @@ currently held in software.
 Because the nonce is consumed in step 2, any rejection after it (bad signature,
 timestamp, firmware) means the device must request a new challenge.
 
+**Firmware mismatch revokes the device's sessions.** `ERR_FIRMWARE_MISMATCH` (step 5)
+can only be reached after the signature was verified with the registered key (step 3),
+so the device itself reported a non-approved firmware. The server then immediately
+revokes **all** active sessions of that device and logs a CRITICAL
+`SESSIONS_REVOKED_FIRMWARE_MISMATCH` security event (reason `ERR_FIRMWARE_MISMATCH`,
+details `{"sessions_revoked": N}`; logged even when N is 0). Readings sent with a revoked
+session are rejected with `ERR_SESSION_REVOKED` (section 6). The device is not removed
+from the registry: it can log in again once it reports the approved measurement.
+Rejections before the signature is trusted (`ERR_UNKNOWN_DEVICE`, any nonce error,
+`ERR_INVALID_SIGNATURE`) and `ERR_TIMESTAMP_OUT_OF_RANGE` never revoke sessions, so
+an impostor cannot log the genuine device out. This changes no message format.
+
 Malformed evidence (wrong version, wrong algorithm, wrong length, uppercase hex,
 non-integer timestamp, missing field) is rejected with **HTTP 422** before any
 database lookup and is not written to the audit log. AUTH_V1 / SHA-256 evidence is

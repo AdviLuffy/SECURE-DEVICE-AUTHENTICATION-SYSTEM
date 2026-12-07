@@ -236,6 +236,19 @@ class AuthenticationService:
                 firmware_verified=False,
                 client_ip=client_ip
             )
+            # This branch is reached only after the evidence signature verified against the
+            # registered key (Step 3), so the device itself reported a non-approved firmware.
+            # Revoke all of its active sessions so readings from the earlier (honest) session
+            # stop being accepted. An impostor (bad signature), an unknown device, or a
+            # nonce/timestamp failure never gets here and so cannot log the device out.
+            revoked_count = sensor_service.revoke_device_sessions(device_id)
+            audit_logger.log_security_event(
+                event_type="SESSIONS_REVOKED_FIRMWARE_MISMATCH",
+                severity="CRITICAL",
+                device_id=device_id,
+                reason_code=reason,
+                details={"sessions_revoked": revoked_count}
+            )
             return VerificationResult(
                 authenticated=False,
                 device_id=device_id,

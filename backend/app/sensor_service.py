@@ -201,6 +201,19 @@ class SensorService:
             conn.commit()
             return cursor.rowcount > 0
 
+    def revoke_device_sessions(self, device_id: str) -> int:
+        """Revoke every active (not revoked, not expired) session of one device.
+        Returns the number of sessions revoked."""
+        now = time.time()
+        with self._get_connection() as conn:
+            cursor = conn.execute("""
+                UPDATE device_sessions
+                SET is_revoked = 1, revoked_at = ?
+                WHERE device_id = ? AND is_revoked = 0 AND expires_at > ?
+            """, (now, device_id, now))
+            conn.commit()
+            return cursor.rowcount
+
     def expire_session_for_test(self, session_token: str):
         """Forcefully expire a session token for testing purposes."""
         token_hash = calculate_sha256(session_token.strip())

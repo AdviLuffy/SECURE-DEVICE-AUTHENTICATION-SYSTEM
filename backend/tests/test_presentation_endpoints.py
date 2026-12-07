@@ -126,7 +126,8 @@ def test_malicious_firmware_measurement_is_reported_as_mismatch():
     assert data["attempt"]["signature_verified"] is True
     assert data["trusted_measurement"]["value"] == BAD_FW
     assert data["trusted_measurement"]["matches_expected"] is False
-    assert data["session"]["active"] is True  # the earlier honest session is untouched
+    # A signed firmware mismatch revokes the earlier honest session (test_firmware_mismatch_revocation.py).
+    assert data["session"]["revoked"] is True and data["session"]["active"] is False
 
 
 def test_latest_login_for_simulated_device():
