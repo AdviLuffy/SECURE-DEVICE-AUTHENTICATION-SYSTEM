@@ -15,9 +15,18 @@ Events view as the summary.
 >   altered value was not stored.
 > - Link loss: the board logged in again by itself.
 >
-> Firmware measurements of the Phase 2C builds: honest `33ea1f43…a895`, malicious
-> `33e23c52…42c30`. The older `abb35b35…` / `5e2a48d9…` values were the Phase 2B builds and
-> no longer apply. Board steps are marked **[board: verified 2026-12-06]**. Sample log lines
+> Firmware measurements of the Phase 2C builds (verified run): honest `33ea1f43…a895`,
+> malicious `33e23c52…42c30`. The older `abb35b35…` / `5e2a48d9…` values were the Phase 2B
+> builds and no longer apply.
+>
+> **Current firmware sets** (`D:\DEMO_KIT\HASHES.txt`, section 0.0):
+>
+> - **NEW** (default): readings every **2 s** plus UART RX resync. Honest measurement
+>   `2eae6060…3e20`.
+> - **FALLBACK**: the board-proven **10 s** build from the verified run above. Honest
+>   measurement `33ea1f43…a895`.
+>
+> Whichever set is active, the registered value must be that set's honest measurement. Board steps are marked **[board: verified 2026-12-06]**. Sample log lines
 > below come from the rehearsals; nonces, ids, times and temperatures will differ.
 
 **Sources:**
@@ -53,17 +62,65 @@ Events view as the summary.
 
 ## 0. Setup
 
+### 0.0 Main way to run the demo: `D:\DEMO_KIT\DEMO.bat`
+
+Double-click `D:\DEMO_KIT\DEMO.bat`. Every menu option runs one script from
+`D:\DEMO_KIT\scripts\`, and the operator steps are in `D:\DEMO_KIT\OPERATOR_GUIDE.md`.
+According to `HASHES.txt`, every kit script checks the files it uses against that list
+and refuses to run on a mismatch. The manual commands in the rest of this script are the
+same steps, for when the kit is not available.
+
+| Menu | Does | Section here |
+|---|---|---|
+| `0` | Check setup: files, hashes, active firmware set, JTAG, COM, server registration | 0.1 |
+| `1` | Start server: backend and dashboard windows, opens the browser | 0.2 (W1, W2) |
+| `2` | Start gateway in its own window; there `r` = replay, `t` = tamper | 0.2 (W3), 2, 3 |
+| `3` | Load HONEST firmware (needs the gateway) | 1 |
+| `4` | Load MALICIOUS firmware (attack; then press `3`) | 5 |
+| `5` | Hardware self-test (stops the gateway) | 0.1 |
+| `6` | Impostor attack | 4 |
+| `7` | No-login attack | 6 |
+| `8` | Reset demo: restart the gateway and reload the honest firmware | 0.2 (demo rule) |
+| `9` | Stop everything and quit | Afterwards |
+| `R` | Register the board (once per firmware change, needs the admin key) | 0.3 |
+| `F` / `N` | Switch to the FALLBACK / NEW firmware set (re-registers, needs the admin key) | below |
+| `B` | SHA-384 benchmark (extra; stops the gateway) | — |
+
+`[1]` starts the backend from the repository's working tree, so the branch checked out
+there is the one that runs.
+
+**Firmware sets and SHA-256 of the kit files** (copied from `D:\DEMO_KIT\HASHES.txt`;
+that file is the reference, and `[0]` checks it):
+
+| Set | File | SHA-256 |
+|---|---|---|
+| both | `hw\system_wrapper.bit` | `85b0551ef0563a2884a425abd5d4968474b9e94fc0b64b09a737dbfdc1c723bc` |
+| both | `hw\system_wrapper.xsa` | `3345ba4b811c2230dd31c44f6832baf9a1bb2535529095226c316900b0359247` |
+| both | `hw\ps7_init.tcl` | `4e16ce88606617646cb02b9ae9cad5558b6b4db8fd037857dde62d30775631d9` |
+| both | `fw\m7a_selftest_p2c.elf` | `ca02c1538d7d954479eed69e6c366c88d4ed87f91e9d9b370f945b9a0e3c3759` |
+| both | `fw\m7d_bench_p2c.elf` | `a5ed5378884bd7e38d52aaf73ace7dfd993225bf6d82a3dd0735e8336cc77162` |
+| NEW (2 s, measurement `2eae6060…3e20`) | `fw\m7b_auth_p2c.elf` | `460dce034505fc851634dea613138a46c91816be1d4197eb6e058f12d328cd4c` |
+| NEW | `fw\m7e_malicious_p2c.elf` | `7426232962186e7cd82464ab99c3b45ed741aa1d3d3417e9a0be42ead7597ceb` |
+| NEW | `config\zedboard_device.json` | `40c48e673eb9011e957741d00054e0c7d066fbf7a86d56f6a5a6a5ba0e5a47cf` |
+| FALLBACK (10 s, measurement `33ea1f43…a895`) | `fw\fallback\m7b_auth_p2c.elf` | `c3b85db00fe074815edac2e08702ba8cb6417f5ecba2097e446b77e4fda7c48c` |
+| FALLBACK | `fw\fallback\m7e_malicious_p2c.elf` | `31891a4349014042a1007ba3aaa74cd0d2f99197a8199ccd063db145b346640f` |
+| FALLBACK | `config\fallback\zedboard_device.json` | `2a6091b1e4253158c867b607bacfed4a423441a2a20776b2ce6aa6085a5901fd` |
+
+Source (from `HASHES.txt`): Phase 2C bitstream and XSA. The FALLBACK ELFs were built by
+`build_p2c.py` (commit `923bcd7`), and the NEW ELFs by `rebuild_m7f.py`. If a hash in
+`HASHES.txt` changes, that file wins over this table.
+
 ### 0.1 Before the demo (once)
 
 1. Runbook **Stage 0**: wiring, jumpers, cables, JTAG check, COM port (`COMx` below).
 2. Runbook **Stage 1**: M7a self-test. Go on only after `M7A RESULT: PASS`.
-3. Check the firmware files (runbook 0.1 and 2b):
+3. Check the firmware files: `DEMO.bat` `[0]` checks them against
+   `D:\DEMO_KIT\HASHES.txt` (table in 0.0). By hand:
    ```powershell
-   Get-FileHash D:\vitis_ws\ws\m7b_auth\build\m7b_auth.elf, D:\vitis_ws\ws\m7e_malicious\build\m7e_malicious.elf | Format-Table Hash, Path
+   Get-FileHash D:\DEMO_KIT\fw\m7b_auth_p2c.elf, D:\DEMO_KIT\fw\m7e_malicious_p2c.elf | Format-Table Hash, Path
    ```
-   Compare with the values in the runbook for the build you are loading. (The SHA-256 values
-   this script listed before, `1CFDFE4F…CF2A` and `881F5DF9…55AC`, were the Phase 2B ELFs;
-   the Phase 2C builds have their own.)
+   (The SHA-256 values this script listed before, `1CFDFE4F…CF2A` and `881F5DF9…55AC`,
+   were the Phase 2B ELFs and no longer apply.)
 4. `pyserial` is installed (the gateway needs it for the COM port): `pip install pyserial`.
 5. Optional: back up `backend\secure_auth.db`, with the backend stopped. The demo adds rows
    to the real database (runbook, Rollback).
@@ -106,8 +163,11 @@ py -m gateway.register_zedboard --device-file D:\vitis_ws\device\zedboard_device
 Remove-Item Env:ADMIN_API_KEY
 ```
 
+With the kit: `DEMO.bat` `[R]` (or `[N]` / `[F]`, which switch the set and re-register).
+
 Expected: JSON with `"device_id": "ZED-PROTO-001"`, `"hardware_type": "ZEDBOARD_PROTOTYPE"`,
-`"expected_firmware_hash": "33ea1f43...a895"`, `"status": "REGISTERED"`. The dashboard top
+`"expected_firmware_hash"` = the active set's honest measurement (`2eae6060...3e20` NEW,
+`33ea1f43...a895` FALLBACK), `"status": "REGISTERED"`. The dashboard top
 bar shows "ZedBoard Prototype: 1".
 
 The dashboard has two views that matter here:
@@ -133,8 +193,11 @@ The dashboard has two views that matter here:
 D:\2025.2\Vitis\bin\xsdb.bat D:\vitis_ws\scripts\run_m7b_on_board.tcl
 ```
 
-**Expected in W3** (from the M7c rehearsal; nonce, ids, signatures, times and temperature
-will differ):
+**With the kit:** `DEMO.bat` `[3]`.
+
+**Expected in W3** (from the M7c rehearsal with the FALLBACK 10 s build; nonce, ids,
+signatures, times and temperature will differ, and the NEW build reads every 2 s and
+reports `2eae6060...3e20`):
 
 ```
 DEBUG # m7b_auth boot: ZED-PROTO-001 built ...
@@ -156,12 +219,13 @@ TX {"type":"ACK","seq":1}
 ```
 
 - **Point to make:** the `fw_measurement` line is computed on the board by the SHA-384
-  accelerator, and it must equal the registered value `33ea1f43…a895`. That equality is
+  accelerator, and it must equal the registered value (`2eae6060…3e20` NEW,
+  `33ea1f43…a895` FALLBACK). That equality is
   why the server accepts the login.
 - **Dashboard:**
   - `ZED-PROTO-001` (ZedBoard Prototype) is authenticated; firmware integrity shows MATCH.
   - Security Events shows `VERIFY_SUCCESS` (INFO, `AUTHENTICATION_VERIFIED`), then one
-    `SENSOR_RECORDED` (INFO, `READING_ACCEPTED`) about every 10 s.
+    `SENSOR_RECORDED` (INFO, `READING_ACCEPTED`) about every 2 s (NEW) or 10 s (FALLBACK).
 - A new HELLO/SESSION every 240 s is normal: proactive renewal, with seq restarting at 1.
 - **Link loss / gateway restart:** the board's next reading may be refused once with
   `ERR_MISSING_SESSION_TOKEN`, then it logs in again by itself. The dashboard banner shows
@@ -171,7 +235,7 @@ TX {"type":"ACK","seq":1}
 **Live moment: finger on the BME280.**
 
 1. Once readings are flowing, put a fingertip on the BME280 for about 30 s.
-2. The next readings (one every 10 s) show `temperature_centi_c` rising: in the W3 log
+2. The next readings (one every 2 s with NEW, 10 s with FALLBACK) show `temperature_centi_c` rising: in the W3 log
    lines and in the dashboard's live temperature and chart. On 2026-12-06 it rose from
    27.4 to 32.0 °C. How much depends on the breakout and the room; it is a gradual rise,
    not a jump.
@@ -217,7 +281,7 @@ Expected: the same three log lines for seq 2, plus `{'operator_replay_test': 'ER
 
 ## 3. Tamper attack in transit: type `t` [board: verified 2026-12-06]
 
-**W3:** type `t` and press Enter. The **next** reading from the board, within about 10 s,
+**W3:** type `t` and press Enter. The **next** reading from the board, within one reading interval (2 s NEW, 10 s FALLBACK),
 gets +1000 centi-degC (+10.00 °C) added by the gateway **after** the board signed it. The
 gateway does not re-sign: it has no key and cannot sign.
 
@@ -283,15 +347,18 @@ IMPOSTOR: login rejected: ERR_INVALID_SIGNATURE for EVIDENCE
 
 It uses the same demo key and device id, so its signatures are valid. **Only the firmware
 measurement gives it away.** Do not re-register anything: the registered value stays
-`33ea1f43…a895`.
+the honest measurement of the active set.
 
-**W4** (leave W3 running; this resets the board and reloads the bitstream):
+**With the kit:** `DEMO.bat` `[4]`, then `[3]` to restore. **By hand, W4** (leave W3
+running; this resets the board and reloads the bitstream):
 
 ```powershell
 D:\2025.2\Vitis\bin\xsdb.bat D:\vitis_ws\scripts\run_m7e_on_board.tcl
 ```
 
-**Expected in W3** (the login is retried about every 5–8 s; on 2026-12-06, 17 of 17 attempts were rejected):
+**Expected in W3** (the login is retried about every 5–8 s; on 2026-12-06, 17 of 17
+attempts were rejected; these lines are from the FALLBACK build, the NEW malicious build
+reports its own measurement):
 
 ```
 DEBUG # MALICIOUS BUILD (M7e demo): adds +1000 centi-degC to every reading before signing
@@ -308,8 +375,12 @@ DEBUG # login failed: ERROR for EVIDENCE code ERR_FIRMWARE_MISMATCH
 **Dashboard:**
 
 - banner "BLOCKED Malicious firmware"; firmware integrity shows **MISMATCH** with the
-  reported `33e23c52…42c30`;
-- `VERIFY_FAILED_FIRMWARE` (CRITICAL, `ERR_FIRMWARE_MISMATCH`), one per attempt;
+  reported measurement (`33e23c52…42c30` for the FALLBACK build);
+- the device card turns red: **"Firmware mismatch — device blocked"**. The signature was
+  valid, so the server revoked every active session of `ZED-PROTO-001` at once
+  (PROTOCOL.md section 1). The earlier honest session can no longer send readings;
+- `VERIFY_FAILED_FIRMWARE` (CRITICAL, `ERR_FIRMWARE_MISMATCH`), one per attempt, each
+  followed by `SESSIONS_REVOKED_FIRMWARE_MISMATCH` (CRITICAL);
 - authentication history `REJECTED / ERR_FIRMWARE_MISMATCH`;
 - **no session and no new readings** for `ZED-PROTO-001`. The +10 °C values never
   reach the server.
@@ -318,7 +389,8 @@ DEBUG # login failed: ERROR for EVIDENCE code ERR_FIRMWARE_MISMATCH
 the signature check failed. Here the firmware changes the data **before** signing, so the
 signature is valid. The SHA-384 measurement of the firmware exposes it.
 
-**Restore the honest firmware (W4).** Login and readings resume (a new session, seq 1):
+**Restore the honest firmware** (`DEMO.bat` `[3]`, or W4). Login and readings resume (a new
+session, seq 1) and the card returns to Authenticated:
 
 ```powershell
 D:\2025.2\Vitis\bin\xsdb.bat D:\vitis_ws\scripts\run_m7b_on_board.tcl
@@ -390,7 +462,7 @@ whole story. The threat counter above it sums the refusals since you pressed Res
 | 6 no session token | `SENSOR_UNAUTHORIZED` | CRITICAL | `ERR_MISSING_SESSION_TOKEN` | ZED-PROTO-001 |
 | 7 expired session | `SENSOR_UNAUTHORIZED` | WARNING | `ERR_SESSION_EXPIRED` | SIM-DEV-ZED-001 (Simulated) |
 
-The board keeps reading every 10 s, so `SENSOR_RECORDED` rows continue in between. The
+The board keeps reading (every 2 s NEW, 10 s FALLBACK), so `SENSOR_RECORDED` rows continue in between. The
 view shows the most recent 50 events; if older steps have scrolled out, mention it rather
 than looking for them.
 

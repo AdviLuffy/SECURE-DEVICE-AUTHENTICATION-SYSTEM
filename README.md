@@ -1,6 +1,6 @@
 # Secure Device Authentication System
 
-Prototype secure device authentication system for a Zynq-7000 ZedBoard. Ed25519 challenge-response authentication with replay protection; sensor readings accepted only from authenticated sessions. Hardware path (in progress): BME280 temperature sensor and a Caliptra-derived SHA-512/384 hash accelerator in the FPGA fabric. Keys are currently held in software.
+Prototype secure device authentication system for a Zynq-7000 ZedBoard. Ed25519 challenge-response authentication with replay protection; sensor readings accepted only from authenticated sessions. Verified on a real ZedBoard (Phase 2C): BME280 temperature sensor and a Caliptra-derived SHA-512/384 hash accelerator in the FPGA fabric. Keys are currently held in software.
 
 > **Hardware:** Digilent ZedBoard (Zynq-7000 XC7Z020) with a BME280 temperature sensor and a Caliptra-derived SHA-512/384 hash accelerator in the FPGA fabric. Keys are held in software (a compiled-in demo key).
 > **Current status:** verified on the real board (Phase 2C, 2026-12-06): the board (`ZED-PROTO-001`, labelled ZedBoard Prototype) logs in and sends signed readings through the UART gateway. The tests and the dashboard's lab tools also use a simulated device (`SIM-DEV-ZED-001`, labelled Simulated) whose demo key is held by a server-side simulator.
